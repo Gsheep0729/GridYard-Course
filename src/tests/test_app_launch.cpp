@@ -1,0 +1,77 @@
+/**
+* @file    test_app_launch.cpp
+* @version 0.1.0
+* @date    2026-11-07
+* @author  GridYard Team
+* @brief   应用启动参数的回归测试
+*
+* 在没有显示服务的环境里断言 --version 的输出与退出码，保证版本查询
+* 不依赖图形环境；同时核对 --help 的退出码。
+*/
+
+#include <QtTest>
+
+#include <QProcess>
+#include <QStringList>
+
+#ifndef GRIDYARD_APP_PATH
+#    error "构建系统应提供 GRIDYARD_APP_PATH"
+#endif
+
+#ifndef GRIDYARD_VERSION
+#    error "构建系统应提供 GRIDYARD_VERSION"
+#endif
+
+namespace {
+
+// 清掉显示相关的环境变量，模拟无显示服务的终端
+QProcessEnvironment headlessEnvironment()
+{
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.remove(QStringLiteral("DISPLAY"));
+    environment.remove(QStringLiteral("WAYLAND_DISPLAY"));
+    return environment;
+}
+
+}
+
+class AppLaunchTest : public QObject {
+private:
+    Q_OBJECT
+
+private slots:
+    // 版本输出的文字与退出码
+    void versionFlagPrintsVersion();
+    // 用法说明也应在无显示服务时正常退出
+    void helpFlagExitsZero();
+};
+
+void AppLaunchTest::versionFlagPrintsVersion()
+{
+    QProcess process;
+    process.setProcessEnvironment(headlessEnvironment());
+    process.start(QStringLiteral(GRIDYARD_APP_PATH), {QStringLiteral("--version")});
+    QVERIFY2(process.waitForFinished(10000), "应用未在超时前退出");
+
+    QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(process.exitCode(), 0);
+
+    const QString output = QString::fromLocal8Bit(process.readAllStandardOutput()).trimmed();
+    QCOMPARE(output, QStringLiteral("GridYard %1").arg(QStringLiteral(GRIDYARD_VERSION)));
+}
+
+void AppLaunchTest::helpFlagExitsZero()
+{
+    QProcess process;
+    process.setProcessEnvironment(headlessEnvironment());
+    process.start(QStringLiteral(GRIDYARD_APP_PATH), {QStringLiteral("--help")});
+    QVERIFY2(process.waitForFinished(10000), "应用未在超时前退出");
+
+    QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(process.exitCode(), 0);
+    QVERIFY(process.readAllStandardOutput().contains("--version"));
+}
+
+QTEST_APPLESS_MAIN(AppLaunchTest)
+
+#include "test_app_launch.moc"

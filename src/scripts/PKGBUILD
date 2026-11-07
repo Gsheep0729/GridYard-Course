@@ -1,0 +1,26 @@
+# Maintainer: GridYard Team
+# 课程版最小打包入口：对齐版本声明与源码地址，出包验证留待 Manjaro 环境执行。
+pkgname=gridyard
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="局域网单文件交接工具（课程版）"
+arch=('x86_64')
+url="https://github.com/Gsheep0729/GridYard-Course"
+license=('custom')
+depends=('qt6-base' 'qt6-declarative')
+makedepends=('cmake' 'ninja' 'gcc')
+# 源码取自课程仓：当前 main 尚未含 src/，首个源码提交发布后才可用；
+# 正式发布时把 branch 换成指向验收提交的带注释标签
+source=("git+${url}.git#branch=main")
+sha256sums=('SKIP')
+
+build() {
+    cmake -S "$srcdir/GridYard-Course/src" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build
+}
+
+package() {
+    install -Dm755 build/client/appGridYard "$pkgdir/usr/bin/appGridYard"
+}
