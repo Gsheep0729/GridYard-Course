@@ -19,7 +19,7 @@ Rectangle {
     width: Style.Layout.railWidth
     color: Style.Color.surfaceLeft
 
-    // 品牌印记：主色圆角方块内放首字，替代完整版的头像位
+    // 品牌印记沿用主仓头像的圆形几何
     Rectangle {
         id: brandMark
         objectName: "brandMark"
@@ -28,7 +28,7 @@ Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         width: Style.Size.brandMark
         height: Style.Size.brandMark
-        radius: Style.Radius.md
+        radius: width / 2
         // 悬停只做一档压深，表明这里是产品的视觉锚点，不承担点击语义
         color: brandMark.hoverActive ? Style.Color.primaryStrong : Style.Color.primary
 

@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-project(GridYard VERSION 0.1.0 LANGUAGES CXX)
+project(GridYard VERSION 0.1.1 LANGUAGES CXX)
 
 find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Test)
 # REQUIRES 让 Qt 一次性把 QML 模块相关策略设为当前版本口径：

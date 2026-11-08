@@ -70,12 +70,13 @@ Rectangle {
             radius: Style.Radius.sm
             color: Style.Color.receiveAccentSoft
 
-            Label {
+            Image {
                 anchors.centerIn: parent
-                text: qsTr("收")
-                color: Style.Color.receiveAccent
-                font.pixelSize: Style.Type.caption
-                font.bold: true
+                width: 20
+                height: 20
+                source: "../icons/folder.svg"
+                sourceSize.width: 20
+                sourceSize.height: 20
             }
         }
 

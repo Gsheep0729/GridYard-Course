@@ -28,7 +28,7 @@ ApplicationWindow {
     color: Style.Color.pageBg
 
     // 主题色与配色表同源，控件层与自绘面板保持同一支主色
-    Material.theme: Material.Light
+    Material.theme: Qt.styleHints.colorScheme === Qt.Dark ? Material.Dark : Material.Light
     Material.primary: Style.Color.primary
     Material.accent: Style.Color.primary
 

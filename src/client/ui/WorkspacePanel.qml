@@ -64,7 +64,7 @@ Rectangle {
         height: infoColumn.implicitHeight + Style.Space.lg * 2
         radius: Style.Radius.lg
         color: Style.Color.window
-        border.color: Style.Color.borderSoft
+        border.color: Style.Color.border
         border.width: Style.Size.hairline
 
         Column {

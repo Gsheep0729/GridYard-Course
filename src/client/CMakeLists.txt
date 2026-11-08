@@ -36,6 +36,10 @@ qt_add_qml_module(appGridYard
     QML_FILES
         ${GRIDYARD_CLIENT_QML_FILES}
         ${GRIDYARD_CLIENT_UTIL_FILES}
+
+    RESOURCES
+        icons/folder.svg
+        icons/gridyard.png
 )
 
 target_compile_features(appGridYard PRIVATE cxx_std_23)

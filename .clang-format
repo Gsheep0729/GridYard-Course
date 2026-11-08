@@ -1,7 +1,7 @@
 ---
 BasedOnStyle: Google
 Language: Cpp
-Standard: c++23
+Standard: Latest
 
 # 基础排版基线（严格贴合 GridYard 既有实测特征）
 IndentWidth: 4
