@@ -105,7 +105,7 @@ Rectangle {
                 }
             }
 
-            // 状态行：本步只有未检查一档，状态文字由核心层给出
+            // 状态行：状态文字由核心层给出
             Column {
                 width: parent.width
                 spacing: Style.Space.xs
@@ -135,6 +135,12 @@ Rectangle {
                         font.pixelSize: Style.Type.body
                     }
                 }
+            }
+
+            Button {
+                objectName: "refreshReceiveDirectoryButton"
+                text: qsTr("重新检查")
+                onClicked: AppController.refreshReceiveDirectory()
             }
         }
     }

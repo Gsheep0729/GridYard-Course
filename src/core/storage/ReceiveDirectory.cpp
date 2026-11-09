@@ -5,8 +5,7 @@
 * @author  GridYard Team
 * @brief   默认接收目录的路径持有者实现
 *
-* 只按主目录拼接路径并原样返回，不触碰文件系统；目录是否存在、
-* 是否可写都留给后续步骤的检查逻辑，避免装配阶段产生副作用。
+* 按主目录拼接默认路径，只读查询文件元数据，不判断目录是否可写。
 */
 
 #include "ReceiveDirectory.h"
@@ -25,6 +24,23 @@ ReceiveDirectory::ReceiveDirectory(std::filesystem::path rootPath)
 const std::filesystem::path &ReceiveDirectory::rootPath() const
 {
     return _rootPath;
+}
+
+// 查询只读取元数据，缺失与其余查询错误分开处理
+DirectoryEntryState ReceiveDirectory::inspect() const
+{
+    std::error_code error;
+    const auto status = std::filesystem::status(_rootPath, error);
+    if (error == std::errc::no_such_file_or_directory) {
+        return DirectoryEntryState::Missing;
+    }
+    if (error) {
+        return DirectoryEntryState::Error;
+    }
+    if (!std::filesystem::exists(status)) {
+        return DirectoryEntryState::Missing;
+    }
+    return std::filesystem::is_directory(status) ? DirectoryEntryState::Directory : DirectoryEntryState::Other;
 }
 
 // 默认路径固定为主目录下两级：GridYard/document

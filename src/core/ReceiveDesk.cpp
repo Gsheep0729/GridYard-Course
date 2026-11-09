@@ -25,10 +25,43 @@ const std::filesystem::path &ReceiveDesk::receiveRoot() const
     return _directory.rootPath();
 }
 
-// 检查动作尚未接入，本步只可能落到未检查这一档
+// 将存储层元数据结果归纳为业务状态
+void ReceiveDesk::refresh()
+{
+    switch (_directory.inspect()) {
+    case DirectoryEntryState::Directory:
+        _status = ReceiveStatus::Directory;
+        break;
+    case DirectoryEntryState::Missing:
+        _status = ReceiveStatus::Missing;
+        break;
+    case DirectoryEntryState::Other:
+        _status = ReceiveStatus::Other;
+        break;
+    case DirectoryEntryState::Error:
+        _status = ReceiveStatus::Error;
+        break;
+    }
+}
+
+// 返回最近一次检查结果
+ReceiveStatus ReceiveDesk::status() const
+{
+    return _status;
+}
+
+// 状态文字只描述检查所得，不代表目录可写
 std::string ReceiveDesk::statusLabel() const
 {
     switch (_status) {
+    case ReceiveStatus::Directory:
+        return "接收目录存在";
+    case ReceiveStatus::Missing:
+        return "接收目录不存在";
+    case ReceiveStatus::Other:
+        return "接收路径不是目录";
+    case ReceiveStatus::Error:
+        return "无法检查接收目录";
     case ReceiveStatus::Unchecked:
     default:
         return "尚未检查接收目录";

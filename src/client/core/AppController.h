@@ -51,6 +51,8 @@ public:
     QString receiveRootPath() const;
     // 接收目录检查状态的界面文字
     QString receiveStatus() const;
+    // 重新检查接收目录并通知界面
+    Q_INVOKABLE void refreshReceiveDirectory();
     // 窗口根对象是否创建成功，启动链据此决定是否进入事件循环
     bool uiReady() const;
     // 退出时先销毁组合根与它持有的引擎，再让应用对象析构：

@@ -30,6 +30,7 @@ AppController::AppController(QObject *parent)
     , _receiveDirectory{std::make_unique<ReceiveDirectory>(ReceiveDirectory::defaultRootPath())}
     , _receiveDesk{std::make_unique<ReceiveDesk>(*_receiveDirectory)}
 {
+    _receiveDesk->refresh();
 }
 
 AppController::~AppController() = default;
@@ -77,6 +78,13 @@ QString AppController::receiveRootPath() const
 QString AppController::receiveStatus() const
 {
     return QString::fromStdString(_receiveDesk->statusLabel());
+}
+
+// 检查后发布状态，让界面绑定读取最新结果
+void AppController::refreshReceiveDirectory()
+{
+    _receiveDesk->refresh();
+    emit receiveStatusChanged();
 }
 
 // 根对象为空说明 QML 加载失败，入口据此避免进入无窗口的事件循环
