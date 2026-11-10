@@ -1,7 +1,7 @@
 # Maintainer: GridYard Team
 # 课程版最小打包入口：对齐版本声明与源码地址，出包验证留待 Manjaro 环境执行。
 pkgname=gridyard
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc="局域网单文件交接工具（课程版）"
 arch=('x86_64')

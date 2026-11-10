@@ -1,0 +1,63 @@
+classDiagram
+    namespace 表现层 {
+        class Main入口 {
+            main()
+        }
+        class WorkspacePanel {
+            绑定版本路径和状态
+            触发重新检查
+        }
+    }
+    namespace 应用逻辑层 {
+        class AppController {
+            singleton()
+            create()
+            refreshReceiveDirectory()
+            shutdown()
+        }
+        class QQmlApplicationEngine
+    }
+    namespace 核心业务层 {
+        class ReceiveDesk {
+            refresh()
+            receiveRoot()
+            statusLabel()
+        }
+        class ReceiveStatus {
+            <<enumeration>>
+            Unchecked
+            Directory
+            Missing
+            Other
+            Error
+        }
+    }
+    namespace 数据与基础设施层 {
+        class ReceiveDirectory {
+            defaultRootPath()
+            rootPath()
+            inspect()
+        }
+        class DirectoryEntryState {
+            <<enumeration>>
+            Directory
+            Missing
+            Other
+            Error
+        }
+        class 文件系统 {
+            元数据查询
+        }
+    }
+    Main入口 ..> AppController : 启动和关闭
+    WorkspacePanel ..> AppController : 绑定属性和刷新
+    AppController *-- QQmlApplicationEngine : 持有
+    AppController *-- ReceiveDesk : 持有
+    AppController *-- ReceiveDirectory : 持有
+    ReceiveDesk --> ReceiveDirectory : 非拥有引用
+    ReceiveDesk --> ReceiveStatus : 保存业务状态
+    ReceiveDirectory ..> DirectoryEntryState : 查询结果
+    ReceiveDirectory ..> 文件系统 : 只读查询
+
+    %% 构建目标：appGridYard 链接 gridyard_core；gridyard_core 链接 gridyard_storage。
+    %% 业务与存储目标均不链接 Qt；表现层与应用逻辑层同属客户端目标。
