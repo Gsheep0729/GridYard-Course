@@ -23,8 +23,9 @@ ApplicationWindow {
     minimumWidth: Style.Layout.minimumWindowWidth
     minimumHeight: Style.Layout.minimumWindowHeight
     visible: true
-    title: "%1 v%2".arg(AppController.applicationName)
-                    .arg(AppController.applicationVersion)
+    title: "%1 v%2%3".arg(AppController.applicationName)
+                      .arg(AppController.applicationVersion)
+                      .arg(AppController.instanceNumber > 0 ? " #" + AppController.instanceNumber : "")
     color: Style.Color.pageBg
 
     // 主题色与配色表同源，控件层与自绘面板保持同一支主色

@@ -16,6 +16,8 @@ set(GRIDYARD_CLIENT_QML_FILES
     ui/BrandRail.qml
     ui/ReceiveSidebar.qml
     ui/WorkspacePanel.qml
+    ui/SettingsCard.qml
+    ui/AppSwitch.qml
 )
 
 set(GRIDYARD_CLIENT_UTIL_FILES
@@ -48,6 +50,7 @@ target_link_libraries(appGridYard PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     gridyard_core
+    gridyard_network
 )
 
 target_include_directories(appGridYard PRIVATE

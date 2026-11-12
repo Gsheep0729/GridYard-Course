@@ -1,0 +1,5 @@
+# Boost.Asio 1.38.2（Boost 1.92.0 内嵌，Boost Software License 1.0）
+# 主仓素材提交 46abdcb9d766e85889bef4433318a441737a4cb7。
+# g++-15 / C++23 多配置与 Windows 头文件闭包共 579 文件，逐文件校验见 asio/SHA256SUMS。
+# 上游完整源码包 SHA256：c4a3b310ddd2472416e091067166b0713be97c63f38c212c484ada022fd296ce
+# 验证：在 asio 目录执行 sha256sum --check SHA256SUMS。

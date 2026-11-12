@@ -44,6 +44,8 @@ private slots:
     void versionFlagPrintsVersion();
     // 用法说明也应在无显示服务时正常退出
     void helpFlagExitsZero();
+    // 连接参数错误时在创建窗口之前退出
+    void invalidConnectionPort();
 };
 
 void AppLaunchTest::versionFlagPrintsVersion()
@@ -70,6 +72,17 @@ void AppLaunchTest::helpFlagExitsZero()
     QCOMPARE(process.exitStatus(), QProcess::NormalExit);
     QCOMPARE(process.exitCode(), 0);
     QVERIFY(process.readAllStandardOutput().contains("--version"));
+}
+
+// 非法端口不依赖显示环境即可拒绝
+void AppLaunchTest::invalidConnectionPort()
+{
+    QProcess process;
+    process.setProcessEnvironment(headlessEnvironment());
+    process.start(QStringLiteral(GRIDYARD_APP_PATH), {QStringLiteral("--connect=127.0.0.1:0")});
+    QVERIFY2(process.waitForFinished(10000), "应用未在超时前退出");
+    QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(process.exitCode(), 2);
 }
 
 QTEST_APPLESS_MAIN(AppLaunchTest)
