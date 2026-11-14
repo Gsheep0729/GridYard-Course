@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 class TcpListener {
 public:
@@ -26,9 +27,31 @@ public:
     TcpListener &operator=(const TcpListener &) = delete;
     // 返回监听失败原因，空串表示成功
     const std::string &error() const;
+    using PeerId = std::uint64_t;
+    using OpenCallback = std::function<void(PeerId, const std::string &, bool)>;
+    using DataCallback = std::function<void(PeerId, std::vector<std::uint8_t>)>;
+    using CloseCallback = std::function<void(PeerId)>;
+    using WrittenCallback = std::function<void(PeerId)>;
+
+    // 回调在网络线程触发，调用方须将界面更新投递到界面线程
+    void setCallbacks(OpenCallback opened, DataCallback data, CloseCallback closed, WrittenCallback written);
+    // 停止监听和所有连接，事件线程仍可处理排空任务
+    void stopConnections();
+    // 返回实际监听端口，端口为零时用于取得系统分配的端口
+    std::uint16_t port() const;
+    // 在写队列有空间时投递字节，单连接队列上限为 16 MiB
+    bool write(PeerId peer, const std::vector<std::uint8_t> &bytes);
+    // 暂停或恢复连接的读取，供后台消费形成背压
+    void setReadPaused(PeerId peer, bool paused);
+    // 在网络线程稍后关闭连接，允许从回调中调用
+    void closePeer(PeerId peer);
+    // 写队列排空后关闭连接
+    void finishPeer(PeerId peer);
+    // 在网络线程同步执行操作，禁止与析构并发
+    void dispatch(std::function<void()> task);
     // 在事件线程连接数字地址，完成时返回空串或错误说明
     void connectToHost(const std::string &address, std::uint16_t port,
-                       std::function<void(const std::string &)> callback);
+                       std::function<void(const std::string &)> callback, bool notifyOpen = true);
 
 private:
     struct Impl;

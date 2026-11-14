@@ -1,0 +1,417 @@
+/**
+* @file    TransferService.cpp
+* @version 0.2.1
+* @date    2026-11-14
+* @author  GridYard Team
+* @brief   单文件会话与 TCP 帧路由
+*
+* 网络线程投递事件，业务线程串行处理会话和文件读写。
+*/
+
+#include "TransferService.h"
+
+#include "ReceiveSession.h"
+#include "SendSession.h"
+#include "TcpListener.h"
+#include "codec/frame_codec_core.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+constexpr std::uint32_t requestType = 0x0101;
+constexpr std::uint32_t responseType = 0x0102;
+constexpr std::uint32_t chunkType = 0x0201;
+constexpr std::uint32_t receiptType = 0x0301;
+}
+
+struct TransferService::Impl {
+    using PeerId = TcpListener::PeerId;
+    std::filesystem::path directory;  // 下一次接收使用的目录
+    OfferCallback offer;  // 接收请求通知
+    ResultCallback result;  // 单笔终态通知
+    struct Peer {
+        std::unique_ptr<gy::core::FrameCodecCore> codec;  // 流式帧解码器
+        std::array<std::uint8_t, 8> header{};  // 等待校验的帧头
+        std::size_t headerSize{0};  // 已收到的帧头长度
+        std::size_t remaining{0};  // 当前载荷剩余字节
+    };
+    std::map<PeerId, Peer> peers;  // 各连接的帧边界及解码器
+    std::set<PeerId> closing;  // 已结束且等待关闭的连接
+    std::shared_ptr<SendSession> sending;  // 当前发送会话
+    std::unique_ptr<ReceiveSession> receiving;  // 当前接收会话
+    std::vector<std::uint8_t> pending;  // 等待写队列空位的数据帧
+    PeerId active{0};  // 当前任务的连接
+    bool busy{false};  // 准备、连接及传输期间均占用
+    std::mutex queueMutex;  // 保护业务任务队列
+    std::condition_variable queueReady;  // 唤醒业务线程
+    std::deque<std::function<void()>> queue;  // 按到达顺序处理的任务
+    std::set<PeerId> pendingWrites;  // 合并尚未处理的写出通知
+    bool queueStopped{false};  // 禁止继续投递
+    std::atomic_bool stopping{false};  // 停机期间禁止建立新连接
+    std::thread worker;  // 会话和文件处理线程
+    TcpListener listener;  // 独立网络线程与监听器，先于业务状态销毁
+
+    // 业务线程按顺序执行已投递的任务
+    void run()
+    {
+        for (;;) {
+            std::function<void()> task;
+            {
+                std::unique_lock lock{queueMutex};
+                queueReady.wait(lock, [this] { return queueStopped || !queue.empty(); });
+                if (queue.empty() && queueStopped) return;
+                task = std::move(queue.front());
+                queue.pop_front();
+            }
+            task();
+        }
+    }
+
+    // 向业务线程投递短任务
+    void post(std::function<void()> task)
+    {
+        {
+            std::lock_guard lock{queueMutex};
+            if (queueStopped) return;
+            queue.push_back(std::move(task));
+        }
+        queueReady.notify_one();
+    }
+
+    // 同步查询业务状态，业务线程内允许直接调用
+    void call(std::function<void()> task)
+    {
+        if (std::this_thread::get_id() == worker.get_id()) {
+            task();
+            return;
+        }
+        auto completion = std::make_shared<std::promise<void>>();
+        auto done = completion->get_future();
+        post([task = std::move(task), completion] {
+            try {
+                task();
+                completion->set_value();
+            } catch (...) {
+                completion->set_exception(std::current_exception());
+            }
+        });
+        done.get();
+    }
+
+    // 建立网络线程到业务线程的事件投递
+    Impl(std::uint16_t port, std::filesystem::path path, OfferCallback onOffer, ResultCallback onResult,
+         std::filesystem::path logPath)
+        : directory{std::move(path)}, offer{std::move(onOffer)}, result{std::move(onResult)},
+          listener{port, std::move(logPath)}
+    {
+        worker = std::thread([this] { run(); });
+        listener.setCallbacks(
+            [this](PeerId id, const std::string &, bool outgoing) {
+                post([this, id, outgoing] { opened(id, outgoing); });
+            },
+            [this](PeerId id, std::vector<std::uint8_t> bytes) {
+                listener.setReadPaused(id, true);
+                post([this, id, bytes = std::move(bytes)] {
+                    read(id, bytes);
+                    listener.setReadPaused(id, false);
+                });
+            },
+            [this](PeerId id) { post([this, id] { closed(id); }); },
+            [this](PeerId id) {
+                {
+                    std::lock_guard lock{queueMutex};
+                    if (queueStopped || !pendingWrites.insert(id).second) return;
+                    queue.push_back([this, id] {
+                        {
+                            std::lock_guard lock{queueMutex};
+                            pendingWrites.erase(id);
+                        }
+                        if (id == active) pump();
+                    });
+                }
+                queueReady.notify_one();
+            });
+    }
+
+    // 将完整载荷封装为协议帧并放入有界队列
+    bool write(PeerId id, std::uint32_t type, const std::string &payload)
+    {
+        const auto bytes = gy::core::FrameCodecCore::build(type,
+            reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size());
+        return !bytes.empty() && listener.write(id, bytes);
+    }
+
+    // 建立连接时设置独立的分片组装器
+    void opened(PeerId id, bool outgoing)
+    {
+        auto &peer = peers[id];
+        peer.codec = std::make_unique<gy::core::FrameCodecCore>(
+            [this, id](std::uint32_t type, std::vector<std::uint8_t> payload) {
+                frame(id, type, std::move(payload));
+            },
+            [this, id](const std::string &) { failPeer(id); });
+        if (outgoing) {
+            if (!busy || !sending || active != 0) {
+                closing.insert(id);
+                listener.closePeer(id);
+                return;
+            }
+            active = id;
+            if (!write(id, requestType, sending->request())) finish(Result::Failed, {});
+        }
+    }
+
+    // 先检查帧头，避免超出单块限制的载荷进入组帧缓冲
+    void read(PeerId id, const std::vector<std::uint8_t> &bytes)
+    {
+        const auto it = peers.find(id);
+        if (it == peers.end()) return;
+        auto &peer = it->second;
+        std::size_t offset = 0;
+        while (offset < bytes.size() && !closing.contains(id)) {
+            if (peer.headerSize < peer.header.size()) {
+                const auto count = std::min(peer.header.size() - peer.headerSize, bytes.size() - offset);
+                std::copy_n(bytes.data() + offset, count, peer.header.data() + peer.headerSize);
+                peer.headerSize += count;
+                offset += count;
+                if (peer.headerSize != peer.header.size()) continue;
+                const auto header = gy::core::FrameCodecCore::peekHeader(peer.header);
+                constexpr std::size_t maxChunk = 8 * 1024 * 1024 + 20;
+                if (!header || (header->type != requestType && header->type != responseType
+                                && header->type != chunkType && header->type != receiptType)
+                    || header->length > (header->type == chunkType ? maxChunk : gy::core::frame::kMaxControlPayload)) {
+                    failPeer(id);
+                    return;
+                }
+                peer.remaining = header->length;
+                peer.codec->feed(peer.header.data(), peer.header.size());
+                if (peer.remaining == 0) peer.headerSize = 0;
+            } else {
+                const auto count = std::min(peer.remaining, bytes.size() - offset);
+                peer.codec->feed(bytes.data() + offset, count);
+                offset += count;
+                peer.remaining -= count;
+                if (peer.remaining == 0) peer.headerSize = 0;
+            }
+        }
+    }
+
+    // 处理请求、响应、数据与回执四类帧
+    void frame(PeerId id, std::uint32_t type, std::vector<std::uint8_t> payload)
+    {
+        const std::string_view text{payload.empty() ? "" : reinterpret_cast<const char *>(payload.data()), payload.size()};
+        if (type == requestType && id != active) {
+            auto candidate = std::make_unique<ReceiveSession>(text, directory);
+            if (candidate->state() != ReceiveSession::State::Waiting) {
+                closing.insert(id);
+                listener.closePeer(id);
+                return;
+            }
+            if (busy) {
+                write(id, responseType, candidate->unavailable());
+                closing.insert(id);
+                listener.finishPeer(id);
+                return;
+            }
+            busy = true;
+            active = id;
+            receiving = std::move(candidate);
+            const Offer value{receiving->sender(), receiving->name(), receiving->size()};
+            auto callback = offer;
+            if (callback) callback(value);
+            return;
+        }
+        if (id != active || !busy) {
+            closing.insert(id);
+            listener.closePeer(id);
+            return;
+        }
+        if (sending && type == responseType && sending->state() == SendSession::State::WaitingResponse) {
+            sending->response(text);
+            if (sending->state() == SendSession::State::Sending) pump();
+            else if (sending->state() == SendSession::State::Rejected) finish(Result::Rejected, {});
+            else finish(Result::Failed, {});
+        } else if (sending && type == receiptType && sending->state() == SendSession::State::WaitingReceipt) {
+            sending->receipt(text);
+            finish(sending->state() == SendSession::State::Saved ? Result::Saved : Result::Failed, {});
+        } else if (receiving && type == chunkType && receiving->state() == ReceiveSession::State::Receiving) {
+            const auto response = receiving->chunk(payload);
+            if (!response.empty()) {
+                const bool saved = receiving->state() == ReceiveSession::State::Saved;
+                const auto path = receiving->savedPath();
+                if (!write(id, receiptType, response)) finish(Result::Failed, {});
+                else finish(saved ? Result::Saved : Result::Failed, path);
+            }
+        } else {
+            finish(Result::Failed, {});
+        }
+    }
+
+    // 队列有空间时继续发送，取出的帧在未入队时保留
+    void pump()
+    {
+        while (sending && active != 0) {
+            if (pending.empty()) {
+                if (sending->state() != SendSession::State::Sending) return;
+                auto chunk = sending->nextChunk();
+                if (chunk.empty()) {
+                    finish(Result::Failed, {});
+                    return;
+                }
+                pending = gy::core::FrameCodecCore::build(chunkType, chunk);
+                if (pending.empty()) {
+                    finish(Result::Failed, {});
+                    return;
+                }
+            }
+            if (!listener.write(active, pending)) return;
+            pending.clear();
+        }
+    }
+
+    // 结束单笔任务并让排队的响应或回执先写出
+    void finish(Result state, const std::filesystem::path &path)
+    {
+        const auto id = active;
+        active = 0;
+        busy = false;
+        pending.clear();
+        sending.reset();
+        receiving.reset();
+        if (id != 0) {
+            closing.insert(id);
+            listener.finishPeer(id);
+        }
+        auto callback = result;
+        if (callback) callback(state, path);
+    }
+
+    // 协议错误关闭相应连接并结束关联任务
+    void failPeer(PeerId id)
+    {
+        if (id == active && busy) finish(Result::Failed, {});
+        else {
+            closing.insert(id);
+            listener.closePeer(id);
+        }
+    }
+
+    // 连接终结时释放组帧和未完成会话
+    void closed(PeerId id)
+    {
+        peers.erase(id);
+        if (id == active && busy) {
+            if (sending) sending->disconnected();
+            if (receiving) receiving->disconnected();
+            active = 0;
+            finish(Result::Failed, {});
+        }
+        closing.erase(id);
+    }
+};
+
+// 构造时装配网络与接收目录
+TransferService::TransferService(std::uint16_t port, std::filesystem::path directory,
+                                 OfferCallback offer, ResultCallback result, std::filesystem::path logPath)
+    : _impl{std::make_unique<Impl>(port, std::move(directory), std::move(offer), std::move(result), std::move(logPath))}
+{
+}
+
+// 停止网络事件投递，排空业务线程并清理会话
+TransferService::~TransferService()
+{
+    _impl->stopping.store(true);
+    _impl->listener.stopConnections();
+    _impl->call([impl = _impl.get()] {
+        impl->offer = {};
+        impl->result = {};
+        if (impl->sending) impl->sending->disconnected();
+        if (impl->receiving) impl->receiving->disconnected();
+        impl->sending.reset();
+        impl->receiving.reset();
+        impl->peers.clear();
+    });
+    {
+        std::lock_guard lock{_impl->queueMutex};
+        _impl->queueStopped = true;
+    }
+    _impl->queueReady.notify_one();
+    _impl->worker.join();
+}
+
+// 返回监听失败说明
+const std::string &TransferService::error() const { return _impl->listener.error(); }
+// 返回实际监听端口
+std::uint16_t TransferService::port() const { return _impl->listener.port(); }
+
+// 先占用单笔任务，再在业务线程计算摘要并连接
+bool TransferService::send(const std::string &address, std::uint16_t port, const std::filesystem::path &file,
+                           std::u16string session, std::u16string senderId, std::u16string senderName)
+{
+    bool admitted = false;
+    _impl->call([impl = _impl.get(), &admitted] {
+        if (!impl->stopping.load() && !impl->busy && impl->listener.error().empty()) {
+            impl->busy = true;
+            admitted = true;
+        }
+    });
+    if (!admitted) return false;
+    _impl->post([impl = _impl.get(), address, port, file, session = std::move(session),
+                 senderId = std::move(senderId), senderName = std::move(senderName)] {
+        if (impl->stopping.load()) return;
+        auto prepared = std::make_shared<SendSession>(file, session, senderId, senderName);
+        if (impl->stopping.load()) return;
+        if (prepared->state() == SendSession::State::Failed) {
+            impl->finish(Result::Failed, {});
+            return;
+        }
+        impl->sending = std::move(prepared);
+        impl->listener.connectToHost(address, port, [impl](const std::string &error) {
+            if (!error.empty()) {
+                impl->post([impl] { if (impl->busy) impl->finish(Result::Failed, {}); });
+            }
+        });
+    });
+    return true;
+}
+
+// 通过独立连接探测端点，不参与传输会话
+void TransferService::connectToHost(const std::string &address, std::uint16_t port,
+                                    std::function<void(const std::string &)> callback)
+{
+    _impl->listener.connectToHost(address, port, std::move(callback), false);
+}
+
+// 将用户决定投递到会话所属线程
+bool TransferService::decide(bool accept)
+{
+    bool applied = false;
+    _impl->call([impl = _impl.get(), accept, &applied] {
+        if (!impl->receiving || impl->receiving->state() != ReceiveSession::State::Waiting) return;
+        applied = true;
+        const auto response = impl->receiving->decide(accept);
+        if (!impl->write(impl->active, responseType, response)) impl->finish(Result::Failed, {});
+        else if (impl->receiving->state() == ReceiveSession::State::Rejected) impl->finish(Result::Rejected, {});
+        else if (impl->receiving->state() == ReceiveSession::State::Failed) impl->finish(Result::Failed, {});
+    });
+    return applied;
+}
+
+// 保留当前会话目录，仅更新后续请求的目录
+void TransferService::setDirectory(std::filesystem::path directory)
+{
+    _impl->post([impl = _impl.get(), directory = std::move(directory)]() mutable {
+        impl->directory = std::move(directory);
+    });
+}

@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   实例路径及开发者开关存储
 *
-* 路径在进程启动时确定，接收目录与数据库仅推导而不创建。
+* 各实例的接收路径与开发者开关保存在同一配置文件中。
 */
 
 #pragma once
@@ -20,6 +20,8 @@ public:
     bool developerEnabled() const;
     // 保存开关，失败时返回假
     bool saveDeveloperEnabled(bool enabled) const;
+    // 一次保存路径和开关，成功后更新当前路径
+    bool saveSettings(bool enabled, const std::filesystem::path &receivePath);
     // 返回配置文件路径
     const std::filesystem::path &configPath() const;
     // 返回日志文件路径

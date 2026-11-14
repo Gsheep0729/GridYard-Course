@@ -6,6 +6,9 @@ add_library(gridyard_storage STATIC
     storage/ReceiveDirectory.cpp
     storage/InstanceConfig.h
     storage/InstanceConfig.cpp
+    storage/IncomingFile.h
+    storage/IncomingFile.cpp
+    storage/PicoSha2.h
 )
 target_compile_features(gridyard_storage PUBLIC cxx_std_23)
 target_include_directories(gridyard_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -13,9 +16,30 @@ target_include_directories(gridyard_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(gridyard_core STATIC
     ReceiveDesk.h
     ReceiveDesk.cpp
+    SingleFileRequest.h
+    SingleFileRequest.cpp
+    ReceiveSession.h
+    ReceiveSession.cpp
+    SendSession.h
+    SendSession.cpp
+    TransferService.h
+    TransferService.cpp
+    codec/frame_codec_core.h
+    codec/frame_codec_core.cpp
+    codec/data_chunk_codec_core.h
+    codec/data_chunk_codec_core.cpp
+    codec/json_value_core.h
+    codec/json_value_core.cpp
+    codec/json_writer_detail.h
+    codec/transfer_req_parser.h
+    codec/transfer_req_parser.cpp
+    codec/transfer_req_encoder.h
+    codec/transfer_req_encoder.cpp
+    codec/transfer_control_parser.h
+    codec/transfer_control_parser.cpp
 )
 target_compile_features(gridyard_core PUBLIC cxx_std_23)
-target_include_directories(gridyard_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(gridyard_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(gridyard_core PUBLIC gridyard_storage)
 
 find_package(Threads REQUIRED)
@@ -33,6 +57,7 @@ target_compile_features(gridyard_network PUBLIC cxx_std_23)
 target_include_directories(gridyard_network PUBLIC ${CMAKE_SOURCE_DIR}/shared/net)
 target_include_directories(gridyard_network SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/../third_party/asio/include)
 target_link_libraries(gridyard_network PUBLIC Threads::Threads)
+target_link_libraries(gridyard_core PUBLIC gridyard_network)
 if(WIN32)
     target_link_libraries(gridyard_network PUBLIC ws2_32 iphlpapi)
 endif()

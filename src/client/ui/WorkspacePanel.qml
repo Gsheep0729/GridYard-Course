@@ -12,6 +12,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import cqnu.gridyard.client 1.0
 import "../utils/Style.js" as Style
@@ -54,11 +55,200 @@ Rectangle {
         }
     }
 
-    Button {
+    Row {
         anchors.right: header.right
         anchors.verticalCenter: header.verticalCenter
-        text: qsTr("设置")
-        onClicked: settings.open()
+        spacing: Style.Space.sm
+        Button {
+            objectName: "sendFileButton"
+            text: qsTr("发送文件")
+            enabled: !AppController.transferBusy
+            onClicked: sendDialog.open()
+        }
+        Button {
+            text: qsTr("设置")
+            onClicked: settings.open()
+        }
+    }
+
+    FileDialog {
+        id: filePicker
+        title: qsTr("选择文件")
+        options: FileDialog.DontUseNativeDialog
+        fileMode: FileDialog.OpenFile
+    }
+
+    Dialog {
+        id: sendDialog
+        objectName: "sendDialog"
+        anchors.centerIn: Overlay.overlay
+        width: 520
+        modal: true
+        title: qsTr("发送文件")
+        background: Rectangle {
+            color: Style.Color.window
+            radius: Style.Radius.md
+            border.color: Style.Color.border
+        }
+        contentItem: ColumnLayout {
+            spacing: Style.Space.md
+            Label {
+                text: qsTr("输入对方地址和端口，选择要发送的文件。")
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Style.Color.textSecondary
+            }
+            RowLayout {
+                spacing: Style.Space.sm
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.Space.xs
+                    Label { text: qsTr("IP 地址"); font.pixelSize: 12; color: Style.Color.textSecondary }
+                    TextField {
+                        id: peerAddress
+                        objectName: "peerAddressInput"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("例如：10.10.10.100")
+                        selectByMouse: true
+                        Accessible.name: qsTr("IP 地址")
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 130
+                    spacing: Style.Space.xs
+                    Label { text: qsTr("端口"); font.pixelSize: 12; color: Style.Color.textSecondary }
+                    SpinBox {
+                        id: peerPort
+                        objectName: "peerPortInput"
+                        Layout.fillWidth: true
+                        from: 1024
+                        to: 65535
+                        value: 35100
+                        editable: true
+                        locale: Qt.locale("C")
+                        Accessible.name: qsTr("端口")
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    objectName: "chooseFileButton"
+                    text: qsTr("选择文件")
+                    onClicked: filePicker.open()
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: filePicker.selectedFile.toString()
+                    elide: Text.ElideMiddle
+                    color: Style.Color.textSecondary
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: AppController.sendError
+                visible: text.length > 0
+                color: Style.Color.error
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { text: qsTr("取消"); onClicked: sendDialog.close() }
+                Button {
+                    objectName: "confirmSendButton"
+                    text: qsTr("发送")
+                    onClicked: {
+                        if (AppController.sendFile(peerAddress.text, peerPort.value, filePicker.selectedFile) === "")
+                            sendDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: acceptDialog
+        objectName: "acceptDialog"
+        anchors.centerIn: Overlay.overlay
+        width: 420
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: qsTr("接收文件")
+        contentItem: ColumnLayout {
+            spacing: Style.Space.lg
+            Label {
+                text: qsTr("来自 %1 的传输请求").arg(AppController.transferPeer)
+                font.pixelSize: 16
+                font.bold: true
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Style.Color.textMain
+            }
+            Rectangle {
+                objectName: "acceptFileInfoCard"
+                Layout.fillWidth: true
+                implicitHeight: fileInfo.implicitHeight + 24
+                color: Style.Color.surfaceSoft
+                radius: Style.Radius.sm
+                border.color: Style.Color.border
+                border.width: 1
+                RowLayout {
+                    id: fileInfo
+                    anchors.fill: parent
+                    anchors.margins: Style.Space.md
+                    spacing: Style.Space.sm
+                    Label {
+                        Layout.fillWidth: true
+                        text: AppController.transferName
+                        font.pixelSize: 14
+                        font.bold: true
+                        color: Style.Color.textMain
+                        elide: Text.ElideMiddle
+                    }
+                    Label {
+                        text: qsTr("%1 字节").arg(AppController.offerSize)
+                        font.pixelSize: 12
+                        color: Style.Color.textMuted
+                    }
+                }
+            }
+            Label {
+                text: qsTr("是否接受此文件？")
+                font.pixelSize: 14
+                color: Style.Color.textSecondary
+                Layout.alignment: Qt.AlignHCenter
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button {
+                    objectName: "rejectTransferButton"
+                    text: qsTr("拒绝")
+                    onClicked: AppController.decideOffer(false)
+                }
+                Button {
+                    objectName: "acceptTransferButton"
+                    text: qsTr("接收")
+                    onClicked: AppController.decideOffer(true)
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: AppController
+        function onTransferChanged() {
+            if (AppController.offerPending && !acceptDialog.visible) acceptDialog.open()
+            else if (!AppController.offerPending && acceptDialog.visible) acceptDialog.close()
+        }
+    }
+
+    FolderDialog {
+        id: folderPicker
+        objectName: "receiveFolderPicker"
+        title: qsTr("选择接收路径")
+        options: FolderDialog.DontUseNativeDialog
+        currentFolder: AppController.settingsDraftFolder
+        onAccepted: AppController.setSettingsDraftFolder(selectedFolder)
     }
 
     Dialog {
@@ -67,10 +257,40 @@ Rectangle {
         modal: true
         title: qsTr("设置")
         standardButtons: Dialog.Cancel
+        onAboutToShow: AppController.beginSettings()
 
         Column {
             spacing: Style.Space.md
             width: 420
+            SettingsCard {
+                width: parent.width
+
+                Label {
+                    text: qsTr("接收目录")
+                    font.pixelSize: Style.Type.heading
+                    font.bold: true
+                    color: Style.Color.textMain
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.Space.sm
+                    TextField {
+                        id: receivePathInput
+                        objectName: "receivePathInput"
+                        Layout.fillWidth: true
+                        text: AppController.settingsDraftPath
+                        placeholderText: qsTr("输入接收目录的绝对路径")
+                        selectByMouse: true
+                        onTextEdited: AppController.setSettingsDraftPath(text)
+                    }
+                    Button {
+                        objectName: "chooseReceiveDirectoryButton"
+                        Material.elevation: 0
+                        text: qsTr("更改目录")
+                        onClicked: folderPicker.open()
+                    }
+                }
+            }
             SettingsCard {
                 width: parent.width
 
@@ -136,7 +356,7 @@ Rectangle {
             Button {
                 objectName: "saveDeveloperButton"
                 text: qsTr("保存更改")
-                onClicked: settingsHint.text = AppController.saveDeveloperEnabled(developerSwitch.checked)
+                onClicked: settingsHint.text = AppController.saveSettings(developerSwitch.checked, receivePathInput.text)
             }
             Label {
                 text: AppController.networkStatus
@@ -240,6 +460,65 @@ Rectangle {
                 objectName: "refreshReceiveDirectoryButton"
                 text: qsTr("重新检查")
                 onClicked: AppController.refreshReceiveDirectory()
+            }
+        }
+    }
+
+    Rectangle {
+        id: taskCard
+        objectName: "transferTaskCard"
+        anchors.left: infoCard.left
+        anchors.right: infoCard.right
+        anchors.top: infoCard.bottom
+        anchors.topMargin: Style.Space.md
+        implicitHeight: taskContent.implicitHeight + Style.Space.md * 2
+        visible: AppController.transferName.length > 0
+        radius: Style.Radius.sm
+        color: AppController.transferState === qsTr("传输失败") || AppController.transferState === qsTr("已拒绝")
+               ? Style.Color.errorSoft : Style.Color.window
+        border.color: AppController.transferBusy ? Style.Color.warning : Style.Color.borderSoft
+        border.width: 1
+        ColumnLayout {
+            id: taskContent
+            anchors.fill: parent
+            anchors.margins: Style.Space.md
+            spacing: Style.Space.xs
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.Space.sm
+                Label {
+                    text: AppController.transferDirection === qsTr("发送") ? "↑" : "↓"
+                    color: AppController.transferDirection === qsTr("发送") ? Style.Color.primary : Style.Color.receiveAccent
+                    font.pixelSize: 16
+                    font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: AppController.transferName
+                    color: Style.Color.textMain
+                    font.bold: true
+                    elide: Text.ElideMiddle
+                }
+                Label {
+                    objectName: "transferStateLabel"
+                    text: AppController.transferState
+                    color: Style.Color.textSecondary
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: AppController.transferDirection + " · " + AppController.transferPeer
+                color: Style.Color.textMuted
+                elide: Text.ElideMiddle
+                font.pixelSize: Style.Type.caption
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: AppController.transferPath.length > 0
+                text: AppController.transferPath
+                color: Style.Color.textMuted
+                elide: Text.ElideMiddle
+                font.pixelSize: Style.Type.caption
             }
         }
     }

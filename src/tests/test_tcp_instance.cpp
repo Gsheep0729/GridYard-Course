@@ -47,6 +47,17 @@ int main()
     CHECK(!second.developerEnabled());
     CHECK(first.saveDeveloperEnabled(false));
     CHECK(!InstanceConfig{1}.developerEnabled());
+    const auto customReceive = std::filesystem::path{root} / "custom receive";
+    CHECK(first.saveSettings(true, customReceive));
+    CHECK(InstanceConfig{1}.receivePath() == customReceive);
+    CHECK(InstanceConfig{1}.developerEnabled());
+    CHECK(second.receivePath() != customReceive);
+    CHECK(first.saveDeveloperEnabled(false));
+    CHECK(InstanceConfig{1}.receivePath() == customReceive);
+    CHECK(!InstanceConfig{1}.developerEnabled());
+    CHECK(!first.saveSettings(true, "relative"));
+    CHECK(!first.saveSettings(true, std::filesystem::path{std::string(root) + "/bad\npath"}));
+    CHECK(InstanceConfig{1}.receivePath() == customReceive);
     CHECK(!std::filesystem::exists(first.receivePath()));
     CHECK(!std::filesystem::exists(first.databasePath()));
     const auto blockedConfig = std::filesystem::path{root} / "blocked";
@@ -58,6 +69,8 @@ int main()
     CHECK(setenv("XDG_CONFIG_HOME", blockedConfig.c_str(), 1) == 0);
     InstanceConfig inaccessible{3};
     CHECK(!inaccessible.saveDeveloperEnabled(true));
+    CHECK(!inaccessible.saveSettings(true, customReceive));
+    CHECK(inaccessible.receivePath() != customReceive);
     CHECK(!inaccessible.developerEnabled());
     {
         std::ifstream file{blockedConfig};

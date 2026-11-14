@@ -213,6 +213,13 @@ void TcpSocketCore::setReadBufferLimit(int64_t bytes)
     }
 }
 
+// 暂停续读或在处理完成后恢复
+void TcpSocketCore::setReadPaused(bool paused)
+{
+    _readPaused = paused;
+    if (!paused) armRead();
+}
+
 // 可读字节数（用户缓冲与内核待读之和）
 int64_t TcpSocketCore::bytesAvailable() const
 {
@@ -254,7 +261,7 @@ std::vector<uint8_t> TcpSocketCore::readAll()
     std::vector<uint8_t> data(_rxBuf.begin() + static_cast<ptrdiff_t>(_rxOffset), _rxBuf.end());
     _rxBuf.clear();
     _rxOffset = 0;
-    if (_fd >= 0) {
+    if (_fd >= 0 && !_inCallback) {
         armRead();  // 消费后解除背压，恢复挂读
     }
     return data;
@@ -274,6 +281,11 @@ void TcpSocketCore::write(const uint8_t *data, size_t length)
 {
     if (!data || length == 0 || _fd < 0) {
         return;
+    }
+    // 在途写操作持有独立副本，可以回收已经送出的队列前缀
+    if (_txOffset != 0) {
+        _txBuf.erase(_txBuf.begin(), _txBuf.begin() + static_cast<ptrdiff_t>(_txOffset));
+        _txOffset = 0;
     }
     _txBuf.insert(_txBuf.end(), data, data + length);
     armWrite();
@@ -397,7 +409,7 @@ void TcpSocketCore::onWriteCompleted(const boost::system::error_code &ec, size_t
 // 按当前状态续挂异步读
 void TcpSocketCore::armRead()
 {
-    if (_fd < 0 || _readArmed || readSaturated()) {
+    if (_fd < 0 || _readArmed || _readPaused || readSaturated()) {
         return;
     }
     _readArmed = true;

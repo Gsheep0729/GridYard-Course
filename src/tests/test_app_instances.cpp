@@ -135,6 +135,8 @@ int main(int argc, char *argv[])
                          {QStringLiteral("--instance=2"), QStringLiteral("--connect=127.0.0.1:35110")});
     CHECK(second.process.waitForStarted(5000));
     CHECK(waitForLog(second.process, secondLog, QByteArrayLiteral("35120")));
+    CHECK(QDir{home.path() + QStringLiteral("/GridYard/instance-1/document")}.exists());
+    CHECK(QDir{home.path() + QStringLiteral("/GridYard/instance-2/document")}.exists());
     CHECK(waitForLog(first.process, firstLog, QStringLiteral("TCP 连接已建立").toUtf8()));
     CHECK(waitForLog(second.process, secondLog, QStringLiteral("TCP 连接已建立").toUtf8()));
     const int firstConnection = connectPort(35110);

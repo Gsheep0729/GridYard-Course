@@ -1,0 +1,56 @@
+/**
+* @file    TransferService.h
+* @version 0.2.1
+* @date    2026-11-14
+* @author  GridYard Team
+* @brief   单文件传输的网络入口
+*
+* 会话状态和文件操作由独立业务线程持有，网络事件经队列投递。
+*/
+
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+
+class TransferService {
+public:
+    struct Offer {
+        std::u16string sender;  // 来源名称
+        std::u16string name;  // 单文件名
+        std::uint64_t size;  // 声明长度
+    };
+    enum class Result { Saved, Rejected, Failed };
+    using OfferCallback = std::function<void(const Offer &)>;
+    using ResultCallback = std::function<void(Result, const std::filesystem::path &)>;
+
+    // 回调在业务线程执行，界面操作须投递，析构须在其他线程完成
+    // 创建监听器并配置接收目录与事件通知
+    TransferService(std::uint16_t port, std::filesystem::path directory,
+                    OfferCallback offer, ResultCallback result, std::filesystem::path logPath = {});
+    // 排空业务线程并清理会话
+    ~TransferService();
+    TransferService(const TransferService &) = delete;
+    TransferService &operator=(const TransferService &) = delete;
+    // 返回监听失败说明
+    const std::string &error() const;
+    // 返回实际监听端口
+    std::uint16_t port() const;
+    // 异步准备文件并连接对端，忙时返回 false
+    bool send(const std::string &address, std::uint16_t port, const std::filesystem::path &file,
+              std::u16string session, std::u16string senderId, std::u16string senderName);
+    // 测试连接可达性，结果由网络线程回调
+    void connectToHost(const std::string &address, std::uint16_t port,
+                       std::function<void(const std::string &)> callback);
+    // 对当前接收请求做一次决定
+    bool decide(bool accept);
+    // 更新以后请求使用的接收目录
+    void setDirectory(std::filesystem::path directory);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> _impl;  // 会话与网络所有权
+};

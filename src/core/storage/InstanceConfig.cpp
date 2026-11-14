@@ -24,7 +24,7 @@ std::filesystem::path envPath(const char *name, const std::filesystem::path &fal
 }
 }
 
-// 构造路径不创建接收目录或数据库
+// 读取默认路径并应用已保存的有效接收路径
 InstanceConfig::InstanceConfig(int instance)
 {
     const auto home = envPath("HOME", std::filesystem::current_path());
@@ -36,6 +36,14 @@ InstanceConfig::InstanceConfig(int instance)
     _logPath = state / "GridYard" / name / "gridyard.log";
     _databasePath = data / "GridYard" / name / "history.sqlite";
     _receivePath = instance == 0 ? home / "GridYard/document" : home / "GridYard" / name / "document";
+    std::ifstream in{_configPath};
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.starts_with("receive=")) {
+            const std::filesystem::path path{line.substr(8)};
+            if (path.is_absolute()) _receivePath = path;
+        }
+    }
 }
 
 // 缺失或损坏的配置按关闭处理
@@ -43,12 +51,25 @@ bool InstanceConfig::developerEnabled() const
 {
     std::ifstream in{_configPath};
     std::string value;
-    return static_cast<bool>(std::getline(in, value)) && value == "developer=1";
+    while (std::getline(in, value)) {
+        if (value == "developer=1") return true;
+        if (value == "developer=0") return false;
+    }
+    return false;
 }
 
 // 写临时文件并原子替换，避免写入失败损坏原配置
 bool InstanceConfig::saveDeveloperEnabled(bool enabled) const
 {
+    auto copy = *this;
+    return copy.saveSettings(enabled, _receivePath);
+}
+
+// 校验路径后一起保存，确保旧配置不会被单项设置覆盖
+bool InstanceConfig::saveSettings(bool enabled, const std::filesystem::path &receivePath)
+{
+    const auto path = receivePath.string();
+    if (!receivePath.is_absolute() || path.find_first_of("\r\n") != std::string::npos) return false;
     std::error_code ec;
     std::filesystem::create_directories(_configPath.parent_path(), ec);
     if (ec) return false;
@@ -56,7 +77,7 @@ bool InstanceConfig::saveDeveloperEnabled(bool enabled) const
     temporary += ".tmp";
     {
         std::ofstream out{temporary, std::ios::trunc};
-        out << (enabled ? "developer=1\n" : "developer=0\n");
+        out << (enabled ? "developer=1\n" : "developer=0\n") << "receive=" << path << '\n';
         out.close();
         if (!out) {
             std::filesystem::remove(temporary, ec);
@@ -68,6 +89,7 @@ bool InstanceConfig::saveDeveloperEnabled(bool enabled) const
         std::filesystem::remove(temporary, ec);
         return false;
     }
+    _receivePath = receivePath;
     return true;
 }
 

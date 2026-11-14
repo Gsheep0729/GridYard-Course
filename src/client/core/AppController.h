@@ -13,6 +13,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QUrl>
 #include <QtQml/qqmlregistration.h>
 
 #include <memory>
@@ -23,7 +24,7 @@ class QQmlApplicationEngine;
 class ReceiveDesk;
 class ReceiveDirectory;
 class InstanceConfig;
-class TcpListener;
+class TransferService;
 
 class AppController : public QObject {
 private:
@@ -34,10 +35,21 @@ private:
     Q_PROPERTY(QString applicationVersion READ applicationVersion NOTIFY applicationVersionChanged)
     Q_PROPERTY(QString receiveRootPath READ receiveRootPath NOTIFY receiveRootPathChanged)
     Q_PROPERTY(QString receiveStatus READ receiveStatus NOTIFY receiveStatusChanged)
+    Q_PROPERTY(QString settingsDraftPath READ settingsDraftPath NOTIFY settingsDraftPathChanged)
+    Q_PROPERTY(QUrl settingsDraftFolder READ settingsDraftFolder NOTIFY settingsDraftPathChanged)
     Q_PROPERTY(int instanceNumber READ instanceNumber NOTIFY instanceNumberChanged)
     Q_PROPERTY(QString networkStatus READ networkStatus NOTIFY networkStatusChanged)
     Q_PROPERTY(bool developerEnabled READ developerEnabled NOTIFY developerEnabledChanged)
     Q_PROPERTY(QString resourcePaths READ resourcePaths NOTIFY resourcePathsChanged)
+    Q_PROPERTY(QString transferName READ transferName NOTIFY transferChanged)
+    Q_PROPERTY(QString transferPeer READ transferPeer NOTIFY transferChanged)
+    Q_PROPERTY(QString transferState READ transferState NOTIFY transferChanged)
+    Q_PROPERTY(QString transferDirection READ transferDirection NOTIFY transferChanged)
+    Q_PROPERTY(QString transferPath READ transferPath NOTIFY transferChanged)
+    Q_PROPERTY(QString offerSize READ offerSize NOTIFY transferChanged)
+    Q_PROPERTY(QString sendError READ sendError NOTIFY transferChanged)
+    Q_PROPERTY(bool transferBusy READ transferBusy NOTIFY transferChanged)
+    Q_PROPERTY(bool offerPending READ offerPending NOTIFY transferChanged)
 
 public:
     virtual ~AppController() override;
@@ -67,12 +79,46 @@ public:
     bool developerEnabled() const;
     // 展示本实例的资源路径
     QString resourcePaths() const;
+    // 返回设置页中的未保存路径
+    QString settingsDraftPath() const;
+    // 将设置页路径转换为目录选择器使用的地址
+    QUrl settingsDraftFolder() const;
+    // 打开设置时恢复已保存路径
+    Q_INVOKABLE void beginSettings();
+    // 修改设置页路径草稿
+    Q_INVOKABLE void setSettingsDraftPath(const QString &path);
+    // 从目录选择器更新路径草稿
+    Q_INVOKABLE void setSettingsDraftFolder(const QUrl &folder);
     // 保存设置，失败时返回错误文字
     Q_INVOKABLE QString saveDeveloperEnabled(bool enabled);
+    // 保存接收路径与开发者开关
+    Q_INVOKABLE QString saveSettings(bool enabled, const QString &path);
     // 启动下一个编号的隔离实例
     Q_INVOKABLE QString launchDeveloperInstance();
     // 向数字地址发起连接，结果通过信号返回
     Q_INVOKABLE void connectToPeer(const QString &address, int port);
+    // 返回当前或最近一笔任务的文件名
+    QString transferName() const;
+    // 返回对端名称或地址
+    QString transferPeer() const;
+    // 返回当前任务状态文字
+    QString transferState() const;
+    // 返回任务方向
+    QString transferDirection() const;
+    // 返回接收成功后的保存路径
+    QString transferPath() const;
+    // 返回待确认文件大小
+    QString offerSize() const;
+    // 返回最近一次发送输入错误
+    QString sendError() const;
+    // 返回当前是否占用一笔任务
+    bool transferBusy() const;
+    // 返回是否等待接收方决定
+    bool offerPending() const;
+    // 向指定端点发送所选的本地文件
+    Q_INVOKABLE QString sendFile(const QString &address, int port, const QUrl &file);
+    // 接受或拒绝当前接收请求
+    Q_INVOKABLE void decideOffer(bool accept);
     // 窗口根对象是否创建成功，启动链据此决定是否进入事件循环
     bool uiReady() const;
     // 退出时先销毁组合根与它持有的引擎，再让应用对象析构：
@@ -84,10 +130,12 @@ signals:
     void applicationVersionChanged();
     void receiveRootPathChanged();
     void receiveStatusChanged();
+    void settingsDraftPathChanged();
     void instanceNumberChanged();
     void networkStatusChanged();
     void developerEnabledChanged();
     void resourcePathsChanged();
+    void transferChanged();
     void peerConnectionResult(const QString &message);
     void developerLaunchResult(const QString &message);
 
@@ -101,7 +149,17 @@ private:
     int _instance{0};  // 启动时确定的实例编号
     bool _developerEnabled{false};  // 已保存的开关
     std::unique_ptr<InstanceConfig> _config{nullptr};  // 实例配置及路径
-    std::unique_ptr<TcpListener> _listener{nullptr};  // 网络线程和监听器
+    std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
+    QString _settingsDraftPath;  // 设置页未保存的接收路径
+    QString _transferName;  // 当前或最近任务文件名
+    QString _transferPeer;  // 当前任务对端
+    QString _transferState;  // 当前任务状态
+    QString _transferDirection;  // 发送或接收方向
+    QString _transferPath;  // 实际保存位置
+    QString _offerSize;  // 待接收文件的大小
+    QString _sendError;  // 发送入口的输入提示
+    bool _transferBusy{false};  // 本端任务是否在途
+    bool _offerPending{false};  // 是否等待接收确认
     std::unique_ptr<QQmlApplicationEngine> _engine{nullptr};   // QML 引擎，随控制器销毁
     std::unique_ptr<ReceiveDirectory> _receiveDirectory{nullptr};  // 接收路径持有者
     std::unique_ptr<ReceiveDesk> _receiveDesk{nullptr};        // 接收状态业务入口

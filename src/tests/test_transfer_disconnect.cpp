@@ -1,0 +1,168 @@
+/**
+* @file    test_transfer_disconnect.cpp
+* @version 0.2.1
+* @date    2026-11-14
+* @author  GridYard Team
+* @brief   单文件接收断连与停机测试
+*
+* 使用实际 TCP 连接中断数据流并核对半成品清理。
+*/
+
+#include "SendSession.h"
+#include "TransferService.h"
+#include "codec/frame_codec_core.h"
+
+#include <arpa/inet.h>
+#include <chrono>
+#include <condition_variable>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+// 完整写入测试帧
+bool writeAll(int fd, const std::vector<std::uint8_t> &bytes)
+{
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto count = ::send(fd, bytes.data() + offset, bytes.size() - offset, MSG_NOSIGNAL);
+        if (count <= 0) return false;
+        offset += static_cast<std::size_t>(count);
+    }
+    return true;
+}
+
+// 连接本机监听端口
+int connectLocal(std::uint16_t port)
+{
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    timeval timeout{10, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0) return fd;
+    ::close(fd);
+    return -1;
+}
+}
+
+// 半块接收后断开，随后在接收途中销毁服务
+int main()
+{
+    char pattern[] = "/tmp/gridyard-disconnect-test-XXXXXX";
+    const auto *created = ::mkdtemp(pattern);
+    if (!created) return 1;
+    const std::filesystem::path root{created};
+    const auto target = root / "receive";
+    std::filesystem::create_directory(target);
+    {
+        std::ofstream out{root / "source", std::ios::binary};
+        const std::string block(1024 * 1024, 'a');
+        for (int i = 0; i < 5; ++i) out << block;
+    }
+    std::ofstream{root / "empty", std::ios::binary};
+    std::mutex mutex;
+    std::condition_variable changed;
+    int offers = 0;
+    int failed = 0;
+    int outcome = 0;
+    int second = -1;
+    {
+        TransferService receiver{0, target, [&](const auto &) {
+            std::lock_guard lock{mutex};
+            ++offers;
+            changed.notify_all();
+        }, [&](auto result, const auto &) {
+            std::lock_guard lock{mutex};
+            if (result == TransferService::Result::Failed) ++failed;
+            changed.notify_all();
+        }};
+        const int invalid = connectLocal(receiver.port());
+        if (invalid < 0) outcome = 7;
+        else {
+            const std::vector<std::uint8_t> oversized{0, 0, 2, 1, 0, 128, 0, 21};
+            char byte = 0;
+            if (!writeAll(invalid, oversized) || ::recv(invalid, &byte, 1, 0) != 0) outcome = 8;
+            ::close(invalid);
+        }
+        auto begin = [&](int index) {
+            const int fd = connectLocal(receiver.port());
+            if (fd < 0) return -1;
+            SendSession session{root / "source", u"disconnect", u"device", u"sender"};
+            const auto &request = session.request();
+            const auto frame = gy::core::FrameCodecCore::build(0x0101,
+                reinterpret_cast<const std::uint8_t *>(request.data()), request.size());
+            if (!writeAll(fd, frame)) { ::close(fd); return -1; }
+            {
+                std::unique_lock lock{mutex};
+                if (!changed.wait_for(lock, std::chrono::seconds(10), [&] { return offers >= index; })) {
+                    ::close(fd);
+                    return -1;
+                }
+            }
+            if (!receiver.decide(true)) { ::close(fd); return -1; }
+            char response[4096];
+            if (::recv(fd, response, sizeof(response), 0) <= 0) { ::close(fd); return -1; }
+            session.response("{\"session_id\":\"disconnect\",\"accepted\":true,\"error_code\":0}");
+            auto chunk = session.nextChunk();
+            if (!writeAll(fd, gy::core::FrameCodecCore::build(0x0201, chunk))) { ::close(fd); return -1; }
+            return fd;
+        };
+        int first = outcome == 0 ? begin(1) : -1;
+        if (first < 0 && outcome == 0) outcome = 2;
+        else if (first >= 0) {
+            ::shutdown(first, SHUT_RDWR);
+            ::close(first);
+            std::unique_lock lock{mutex};
+            if (!changed.wait_for(lock, std::chrono::seconds(10), [&] { return failed == 1; })) outcome = 3;
+        }
+        if (outcome == 0 && !std::filesystem::is_empty(target)) outcome = 4;
+        if (outcome == 0) {
+            const int bad = connectLocal(receiver.port());
+            if (bad < 0) outcome = 9;
+            else {
+                SendSession session{root / "empty", u"digest", u"device", u"sender"};
+                auto request = session.request();
+                const std::string digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+                const auto pos = request.find(digest);
+                if (pos == std::string::npos) outcome = 10;
+                else {
+                    request.replace(pos, digest.size(), std::string(64, '0'));
+                    const auto frame = gy::core::FrameCodecCore::build(0x0101,
+                        reinterpret_cast<const std::uint8_t *>(request.data()), request.size());
+                    if (!writeAll(bad, frame)) outcome = 11;
+                    {
+                        std::unique_lock lock{mutex};
+                        if (!changed.wait_for(lock, std::chrono::seconds(10), [&] { return offers >= 2; })) outcome = 12;
+                    }
+                    if (outcome == 0 && !receiver.decide(true)) outcome = 13;
+                    char response[4096];
+                    if (outcome == 0 && ::recv(bad, response, sizeof(response), 0) <= 0) outcome = 14;
+                    session.response("{\"session_id\":\"digest\",\"accepted\":true,\"error_code\":0}");
+                    if (outcome == 0 && !writeAll(bad, gy::core::FrameCodecCore::build(0x0201, session.nextChunk()))) outcome = 15;
+                    {
+                        std::unique_lock lock{mutex};
+                        if (outcome == 0 && !changed.wait_for(lock, std::chrono::seconds(10), [&] { return failed == 2; })) outcome = 16;
+                    }
+                }
+                ::close(bad);
+            }
+        }
+        if (outcome == 0 && !std::filesystem::is_empty(target)) outcome = 17;
+        if (outcome == 0) {
+            second = begin(3);
+            if (second < 0) outcome = 5;
+        }
+    }
+    if (second >= 0) ::close(second);
+    if (outcome == 0 && !std::filesystem::is_empty(target)) outcome = 6;
+    std::filesystem::remove_all(root);
+    return outcome;
+}

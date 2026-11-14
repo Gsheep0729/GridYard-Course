@@ -63,6 +63,8 @@ public:
     // 应用层读缓冲上限（字节）：达到后暂停读取形成 TCP 背压，
     // 消费后自动恢复；0 表示不限制
     void setReadBufferLimit(int64_t bytes);
+    // 暂停或恢复挂接读操作，调用方须在网络线程执行
+    void setReadPaused(bool paused);
     // 用户缓冲未读 + 内核待读字节数
     int64_t bytesAvailable() const;
     // 用户态待写字节数（写队列背压判断依据）
@@ -122,6 +124,7 @@ private:
     size_t _txOffset = 0;                 // 写队列发送偏移
     bool _connecting = false;             // 异步连接尚未完成
     bool _readArmed = false;              // 是否挂有异步读
+    bool _readPaused = false;             // 业务处理期间暂停续读
     bool _writeArmed = false;             // 是否挂有异步写
     bool _gracefulClosePending = false;   // 写队列排空后关闭的挂起请求
     bool _inCallback = false;             // 业务回调重入保护

@@ -14,6 +14,9 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
+#include <QSysInfo>
+#include <QUuid>
 #include <QProcess>
 #include <QTemporaryFile>
 #include <QTimer>
@@ -25,7 +28,7 @@
 #include <fstream>
 
 #include "ReceiveDesk.h"
-#include "TcpListener.h"
+#include "TransferService.h"
 #include "storage/InstanceConfig.h"
 #include "storage/ReceiveDirectory.h"
 
@@ -40,13 +43,44 @@ AppController::AppController(QObject *parent)
     : QObject{parent}
     , _instance{qApp->property("instanceNumber").toInt()}
     , _config{std::make_unique<InstanceConfig>(_instance)}
-    , _listener{std::make_unique<TcpListener>(static_cast<std::uint16_t>(35100 + _instance * 10), _config->logPath())}
     , _receiveDirectory{std::make_unique<ReceiveDirectory>(_config->receivePath())}
     , _receiveDesk{std::make_unique<ReceiveDesk>(*_receiveDirectory)}
 {
     _developerEnabled = _config->developerEnabled();
-    _receiveDesk->refresh();
     std::error_code ec;
+    std::filesystem::create_directories(_config->receivePath(), ec);
+    _transfer = std::make_unique<TransferService>(static_cast<std::uint16_t>(35100 + _instance * 10),
+        _config->receivePath(),
+        [this](const TransferService::Offer &offer) {
+            const auto name = QString::fromStdU16String(offer.name);
+            const auto sender = QString::fromStdU16String(offer.sender);
+            const auto size = QString::number(static_cast<qulonglong>(offer.size));
+            QMetaObject::invokeMethod(this, [this, name, sender, size] {
+                _transferName = name;
+                _transferPeer = sender;
+                _offerSize = size;
+                _transferDirection = tr("接收");
+                _transferState = tr("等待确认");
+                _transferPath.clear();
+                _transferBusy = true;
+                _offerPending = true;
+                emit transferChanged();
+            }, Qt::QueuedConnection);
+        },
+        [this](TransferService::Result result, const std::filesystem::path &path) {
+            const auto savedPath = QString::fromStdString(path.string());
+            QMetaObject::invokeMethod(this, [this, result, savedPath] {
+                _transferBusy = false;
+                _offerPending = false;
+                _transferPath = savedPath;
+                if (result == TransferService::Result::Saved) _transferState = tr("已完成");
+                else if (result == TransferService::Result::Rejected) _transferState = tr("已拒绝");
+                else _transferState = tr("传输失败");
+                emit transferChanged();
+            }, Qt::QueuedConnection);
+        }, _config->logPath());
+    _receiveDesk->refresh();
+    ec.clear();
     std::filesystem::create_directories(_config->logPath().parent_path(), ec);
     std::ofstream log{_config->logPath(), std::ios::app};
     log << networkStatus().toStdString() << '\n';
@@ -55,7 +89,7 @@ AppController::AppController(QObject *parent)
 // 先排空网络再销毁界面与其他对象
 AppController::~AppController()
 {
-    _listener.reset();
+    _transfer.reset();
     std::ofstream log{_config->logPath(), std::ios::app};
     log << "网络已停止\n";
 }
@@ -119,8 +153,8 @@ int AppController::instanceNumber() const { return _instance; }
 QString AppController::networkStatus() const
 {
     const auto port = 35100 + _instance * 10;
-    if (!_listener->error().empty()) {
-        return tr("端口 %1 监听失败：%2").arg(port).arg(QString::fromStdString(_listener->error()));
+    if (!_transfer->error().empty()) {
+        return tr("端口 %1 监听失败：%2").arg(port).arg(QString::fromStdString(_transfer->error()));
     }
     return tr("正在监听 TCP 端口 %1").arg(port);
 }
@@ -138,6 +172,29 @@ QString AppController::resourcePaths() const
              QString::fromStdString(_config->databasePath().string()));
 }
 
+// 返回设置页的路径草稿
+QString AppController::settingsDraftPath() const { return _settingsDraftPath; }
+
+// 把路径草稿转换为目录选择器地址
+QUrl AppController::settingsDraftFolder() const { return QUrl::fromLocalFile(_settingsDraftPath); }
+
+// 设置页打开时从已保存路径开始编辑
+void AppController::beginSettings() { setSettingsDraftPath(receiveRootPath()); }
+
+// 更新草稿并通知绑定
+void AppController::setSettingsDraftPath(const QString &path)
+{
+    if (_settingsDraftPath == path) return;
+    _settingsDraftPath = path;
+    emit settingsDraftPathChanged();
+}
+
+// 仅接受本地目录选择结果
+void AppController::setSettingsDraftFolder(const QUrl &folder)
+{
+    if (folder.isLocalFile()) setSettingsDraftPath(folder.toLocalFile());
+}
+
 // 保存成功后才通知界面改变启动入口
 QString AppController::saveDeveloperEnabled(bool enabled)
 {
@@ -146,6 +203,32 @@ QString AppController::saveDeveloperEnabled(bool enabled)
         _developerEnabled = enabled;
         emit developerEnabledChanged();
     }
+    return {};
+}
+
+// 目录准备及配置保存成功后才更新界面读取的路径
+QString AppController::saveSettings(bool enabled, const QString &path)
+{
+    const std::filesystem::path requested{path.toStdString()};
+    if (!requested.is_absolute() || path.contains('\n') || path.contains('\r')) {
+        return tr("请输入有效的绝对路径。");
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(requested, ec);
+    if (ec || !std::filesystem::is_directory(requested, ec) || ec) {
+        return tr("无法准备接收目录，请检查路径。");
+    }
+    if (!_config->saveSettings(enabled, requested)) return tr("保存失败，请检查配置目录。");
+    _receiveDesk.reset();
+    _receiveDirectory = std::make_unique<ReceiveDirectory>(_config->receivePath());
+    _receiveDesk = std::make_unique<ReceiveDesk>(*_receiveDirectory);
+    _receiveDesk->refresh();
+    _transfer->setDirectory(_config->receivePath());
+    _developerEnabled = enabled;
+    emit receiveRootPathChanged();
+    emit receiveStatusChanged();
+    emit resourcePathsChanged();
+    emit developerEnabledChanged();
     return {};
 }
 
@@ -195,13 +278,75 @@ void AppController::connectToPeer(const QString &address, int port)
         emit peerConnectionResult(tr("端口无效。"));
         return;
     }
-    _listener->connectToHost(address.toStdString(), static_cast<std::uint16_t>(port),
+    _transfer->connectToHost(address.toStdString(), static_cast<std::uint16_t>(port),
         [this](const std::string &error) {
             const auto message = error.empty() ? tr("连接成功。")
                                                : tr("连接失败：%1").arg(QString::fromStdString(error));
             QMetaObject::invokeMethod(this, [this, message] { emit peerConnectionResult(message); },
                                       Qt::QueuedConnection);
         });
+}
+
+// 返回最近任务的文件名
+QString AppController::transferName() const { return _transferName; }
+// 返回最近任务的对端
+QString AppController::transferPeer() const { return _transferPeer; }
+// 返回最近任务的状态
+QString AppController::transferState() const { return _transferState; }
+// 返回最近任务的方向
+QString AppController::transferDirection() const { return _transferDirection; }
+// 返回接收文件的实际路径
+QString AppController::transferPath() const { return _transferPath; }
+// 返回待确认文件的大小
+QString AppController::offerSize() const { return _offerSize; }
+// 返回发送输入错误
+QString AppController::sendError() const { return _sendError; }
+// 返回任务占用状态
+bool AppController::transferBusy() const { return _transferBusy; }
+// 返回接收确认状态
+bool AppController::offerPending() const { return _offerPending; }
+
+// 先校验用户输入，再将文件准备交给后台服务
+QString AppController::sendFile(const QString &address, int port, const QUrl &file)
+{
+    const auto fail = [this](const QString &message) {
+        _sendError = message;
+        emit transferChanged();
+        return message;
+    };
+    if (_transferBusy) return fail(tr("已有任务正在进行。"));
+    if (address.trimmed().isEmpty() || port < 1 || port > 65535) return fail(tr("请输入有效地址和端口。"));
+    if (!file.isLocalFile() || file.toLocalFile().isEmpty()) return fail(tr("请选择本地文件。"));
+    const auto path = file.toLocalFile();
+    const auto session = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdU16String();
+    auto sender = QSysInfo::machineHostName();
+    if (sender.isEmpty()) sender = QStringLiteral("GridYard");
+    const auto device = QStringLiteral("instance-%1").arg(_instance);
+    if (!_transfer->send(address.trimmed().toStdString(), static_cast<std::uint16_t>(port),
+                         std::filesystem::path{path.toStdString()}, session,
+                         device.toStdU16String(), sender.toStdU16String())) return fail(tr("无法开始发送，请检查当前任务和网络状态。"));
+    _sendError.clear();
+    _transferName = QFileInfo{path}.fileName();
+    _transferPeer = address.trimmed();
+    _transferDirection = tr("发送");
+    _transferState = tr("等待对方确认");
+    _transferPath.clear();
+    _offerSize.clear();
+    _transferBusy = true;
+    _offerPending = false;
+    emit transferChanged();
+    return {};
+}
+
+// 接受或拒绝请求，终态由后台通知给出
+void AppController::decideOffer(bool accept)
+{
+    if (!_offerPending) return;
+    if (_transfer->decide(accept)) {
+        _offerPending = false;
+        if (accept) _transferState = tr("正在接收");
+        emit transferChanged();
+    }
 }
 
 // 根对象为空说明 QML 加载失败，入口据此避免进入无窗口的事件循环
