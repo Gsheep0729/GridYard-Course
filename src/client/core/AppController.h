@@ -25,6 +25,7 @@ class ReceiveDesk;
 class ReceiveDirectory;
 class InstanceConfig;
 class TransferService;
+class TransferHistory;
 
 class AppController : public QObject {
 private:
@@ -42,6 +43,7 @@ private:
     Q_PROPERTY(bool developerEnabled READ developerEnabled NOTIFY developerEnabledChanged)
     Q_PROPERTY(QString resourcePaths READ resourcePaths NOTIFY resourcePathsChanged)
     Q_PROPERTY(QString transferName READ transferName NOTIFY transferChanged)
+    Q_PROPERTY(QString transferSession READ transferSession NOTIFY transferChanged)
     Q_PROPERTY(QString transferPeer READ transferPeer NOTIFY transferChanged)
     Q_PROPERTY(QString transferState READ transferState NOTIFY transferChanged)
     Q_PROPERTY(QString transferDirection READ transferDirection NOTIFY transferChanged)
@@ -50,6 +52,7 @@ private:
     Q_PROPERTY(QString sendError READ sendError NOTIFY transferChanged)
     Q_PROPERTY(bool transferBusy READ transferBusy NOTIFY transferChanged)
     Q_PROPERTY(bool offerPending READ offerPending NOTIFY transferChanged)
+    Q_PROPERTY(QString historyWarning READ historyWarning NOTIFY historyWarningChanged)
 
 public:
     virtual ~AppController() override;
@@ -99,6 +102,8 @@ public:
     Q_INVOKABLE void connectToPeer(const QString &address, int port);
     // 返回当前或最近一笔任务的文件名
     QString transferName() const;
+    // 返回当前会话标识
+    QString transferSession() const;
     // 返回对端名称或地址
     QString transferPeer() const;
     // 返回当前任务状态文字
@@ -119,6 +124,10 @@ public:
     Q_INVOKABLE QString sendFile(const QString &address, int port, const QUrl &file);
     // 接受或拒绝当前接收请求
     Q_INVOKABLE void decideOffer(bool accept);
+    // 返回最近一次历史存储故障提示
+    QString historyWarning() const;
+    // 按会话标识异步查询历史
+    Q_INVOKABLE void queryHistory(const QString &session);
     // 窗口根对象是否创建成功，启动链据此决定是否进入事件循环
     bool uiReady() const;
     // 退出时先销毁组合根与它持有的引擎，再让应用对象析构：
@@ -136,6 +145,8 @@ signals:
     void developerEnabledChanged();
     void resourcePathsChanged();
     void transferChanged();
+    void historyWarningChanged();
+    void historyQueryResult(const QString &message);
     void peerConnectionResult(const QString &message);
     void developerLaunchResult(const QString &message);
 
@@ -149,9 +160,12 @@ private:
     int _instance{0};  // 启动时确定的实例编号
     bool _developerEnabled{false};  // 已保存的开关
     std::unique_ptr<InstanceConfig> _config{nullptr};  // 实例配置及路径
+    std::unique_ptr<TransferHistory> _history{nullptr};  // 实例传输历史
+    QString _historyWarning;  // 最近存储故障
     std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
     QString _settingsDraftPath;  // 设置页未保存的接收路径
     QString _transferName;  // 当前或最近任务文件名
+    QString _transferSession;  // 当前或最近会话标识
     QString _transferPeer;  // 当前任务对端
     QString _transferState;  // 当前任务状态
     QString _transferDirection;  // 发送或接收方向

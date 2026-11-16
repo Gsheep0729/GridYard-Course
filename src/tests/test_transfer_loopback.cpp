@@ -28,6 +28,7 @@ struct Events {
     bool probeOk{false};  // 探针是否成功
     std::vector<TransferService::Result> results;  // 终态列表
     std::vector<std::filesystem::path> paths;  // 发布路径列表
+    std::vector<TransferService::Terminal> terminals;  // 持久化入口收到的终态
 
     // 等待指定数量的请求
     bool waitOffers(unsigned count)
@@ -80,6 +81,14 @@ int main()
             }, [&](auto result, const auto &path) { receiverEvents.add(result, path); }};
         TransferService sender{0, source, {}, [&](auto result, const auto &path) { senderEvents.add(result, path); }};
         TransferService other{0, source, {}, [&](auto result, const auto &path) { otherEvents.add(result, path); }};
+        receiver.setTerminalCallback([&](const auto &terminal) {
+            std::lock_guard lock{receiverEvents.mutex};
+            receiverEvents.terminals.push_back(terminal);
+        });
+        sender.setTerminalCallback([&](const auto &terminal) {
+            std::lock_guard lock{senderEvents.mutex};
+            senderEvents.terminals.push_back(terminal);
+        });
         if (!receiver.error().empty() || !sender.error().empty() || !other.error().empty()) return 2;
         auto send = [&](TransferService &service, const std::filesystem::path &file) {
             return service.send("127.0.0.1", receiver.port(), file, u"session", u"device", u"sender");
@@ -102,6 +111,11 @@ int main()
                 && senderEvents.probeOk;
         };
         if (!run(source / "sample.bin", 1, true)) outcome = 3;
+        else if (senderEvents.terminals.size() != 1 || receiverEvents.terminals.size() != 1
+                 || senderEvents.terminals[0].session != u"session" || !senderEvents.terminals[0].outgoing
+                 || senderEvents.terminals[0].size != 9 * 1024 * 1024
+                 || receiverEvents.terminals[0].session != u"session" || receiverEvents.terminals[0].outgoing
+                 || receiverEvents.terminals[0].name != u"sample.bin") outcome = 20;
         else if (std::filesystem::file_size(receiverEvents.paths[0]) != 9 * 1024 * 1024) outcome = 4;
         else if (!run(source / "empty.bin", 2, true) || std::filesystem::file_size(receiverEvents.paths[1]) != 0) outcome = 5;
         else if (!run(source / "sample.bin", 3, true) || receiverEvents.paths[0] == receiverEvents.paths[2]) outcome = 6;

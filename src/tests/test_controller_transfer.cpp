@@ -9,6 +9,7 @@
 */
 
 #include "core/AppController.h"
+#include "storage/TransferHistory.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -21,6 +22,7 @@
 #include <QUrl>
 
 #include <functional>
+#include <future>
 #include <iostream>
 #include <unistd.h>
 
@@ -148,8 +150,22 @@ int main(int argc, char *argv[])
             || !zero.open(QIODevice::ReadOnly) || !zero.readAll().isEmpty()
             || !retry.open(QIODevice::ReadOnly) || !retry.readAll().isEmpty()) result = 14;
     }
+    const auto session = sender->transferSession().toStdString();
     AppController::shutdown();
     if (child.process.write("q", 1) != 1 || !child.process.waitForFinished(10000)
         || child.process.exitStatus() != QProcess::NormalExit || child.process.exitCode() != 0) result = 15;
+    if (result == 0) {
+        const auto check = [&](int instance, const std::string &direction) {
+            const auto db = home.path().toStdString() + "/data/GridYard/instance-" + std::to_string(instance) + "/history.sqlite";
+            TransferHistory history{db, {}};
+            auto promise = std::make_shared<std::promise<std::optional<HistoryRecord>>>();
+            auto future = promise->get_future();
+            history.query(session, [promise](auto record, const auto &) { promise->set_value(std::move(record)); });
+            if (future.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return false;
+            const auto record = future.get();
+            return record && record->state == "saved" && record->direction == direction;
+        };
+        if (session.empty() || !check(1, "send") || !check(2, "receive")) result = 16;
+    }
     return result;
 }

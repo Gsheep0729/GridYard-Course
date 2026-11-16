@@ -32,6 +32,8 @@ public:
 
     // 返回当前会话状态
     State state() const;
+    // 返回已校验的会话标识
+    const std::u16string &session() const;
     // 返回已校验的来源名称
     const std::u16string &sender() const;
     // 返回已校验的文件名

@@ -22,10 +22,21 @@ public:
         std::u16string sender;  // 来源名称
         std::u16string name;  // 单文件名
         std::uint64_t size;  // 声明长度
+        std::u16string session;  // 会话标识
     };
     enum class Result { Saved, Rejected, Failed };
     using OfferCallback = std::function<void(const Offer &)>;
     using ResultCallback = std::function<void(Result, const std::filesystem::path &)>;
+    struct Terminal {
+        std::u16string session;  // 会话标识
+        std::u16string name;  // 接收文件名
+        std::filesystem::path source;  // 发送文件路径
+        std::u16string peer;  // 对端名称或地址
+        std::uint64_t size{0};  // 文件大小
+        bool outgoing{false};  // 发送方向
+        Result result{Result::Failed};  // 收发终态
+    };
+    using TerminalCallback = std::function<void(const Terminal &)>;
 
     // 回调在业务线程执行，界面操作须投递，析构须在其他线程完成
     // 创建监听器并配置接收目录与事件通知
@@ -42,6 +53,8 @@ public:
     // 异步准备文件并连接对端，忙时返回 false
     bool send(const std::string &address, std::uint16_t port, const std::filesystem::path &file,
               std::u16string session, std::u16string senderId, std::u16string senderName);
+    // 设置终态持久化回调，回调在业务线程执行
+    void setTerminalCallback(TerminalCallback callback);
     // 测试连接可达性，结果由网络线程回调
     void connectToHost(const std::string &address, std::uint16_t port,
                        std::function<void(const std::string &)> callback);

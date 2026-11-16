@@ -66,8 +66,28 @@ Rectangle {
             onClicked: sendDialog.open()
         }
         Button {
+            text: qsTr("查询历史")
+            onClicked: historyDialog.open()
+        }
+        Button {
             text: qsTr("设置")
             onClicked: settings.open()
+        }
+    }
+
+    Toast { id: historyToast; parent: Overlay.overlay }
+
+    Dialog {
+        id: historyDialog
+        anchors.centerIn: Overlay.overlay
+        width: 500
+        modal: true
+        title: qsTr("查询传输历史")
+        standardButtons: Dialog.Close
+        contentItem: ColumnLayout {
+            TextField { id: historySession; Layout.fillWidth: true; placeholderText: qsTr("会话标识") }
+            Button { text: qsTr("查询"); onClicked: AppController.queryHistory(historySession.text) }
+            Label { id: historyResult; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
         }
     }
 
@@ -236,6 +256,8 @@ Rectangle {
 
     Connections {
         target: AppController
+        function onHistoryWarningChanged() { historyToast.show(AppController.historyWarning, true) }
+        function onHistoryQueryResult(message) { historyResult.text = message }
         function onTransferChanged() {
             if (AppController.offerPending && !acceptDialog.visible) acceptDialog.open()
             else if (!AppController.offerPending && acceptDialog.visible) acceptDialog.close()
@@ -508,6 +530,13 @@ Rectangle {
             Label {
                 Layout.fillWidth: true
                 text: AppController.transferDirection + " · " + AppController.transferPeer
+                color: Style.Color.textMuted
+                elide: Text.ElideMiddle
+                font.pixelSize: Style.Type.caption
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("会话：%1").arg(AppController.transferSession)
                 color: Style.Color.textMuted
                 elide: Text.ElideMiddle
                 font.pixelSize: Style.Type.caption

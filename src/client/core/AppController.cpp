@@ -13,6 +13,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QSysInfo>
@@ -31,6 +32,7 @@
 #include "TransferService.h"
 #include "storage/InstanceConfig.h"
 #include "storage/ReceiveDirectory.h"
+#include "storage/TransferHistory.h"
 
 namespace {
 
@@ -46,6 +48,13 @@ AppController::AppController(QObject *parent)
     , _receiveDirectory{std::make_unique<ReceiveDirectory>(_config->receivePath())}
     , _receiveDesk{std::make_unique<ReceiveDesk>(*_receiveDirectory)}
 {
+    _history = std::make_unique<TransferHistory>(_config->databasePath(), [this](const std::string &error) {
+        const auto detail = QString::fromStdString(error);
+        QMetaObject::invokeMethod(this, [this, detail] {
+            _historyWarning = tr("传输历史可能缺失：%1").arg(detail);
+            emit historyWarningChanged();
+        }, Qt::QueuedConnection);
+    });
     _developerEnabled = _config->developerEnabled();
     std::error_code ec;
     std::filesystem::create_directories(_config->receivePath(), ec);
@@ -55,8 +64,10 @@ AppController::AppController(QObject *parent)
             const auto name = QString::fromStdU16String(offer.name);
             const auto sender = QString::fromStdU16String(offer.sender);
             const auto size = QString::number(static_cast<qulonglong>(offer.size));
-            QMetaObject::invokeMethod(this, [this, name, sender, size] {
+            const auto session = QString::fromStdU16String(offer.session);
+            QMetaObject::invokeMethod(this, [this, name, sender, size, session] {
                 _transferName = name;
+                _transferSession = session;
                 _transferPeer = sender;
                 _offerSize = size;
                 _transferDirection = tr("接收");
@@ -79,6 +90,20 @@ AppController::AppController(QObject *parent)
                 emit transferChanged();
             }, Qt::QueuedConnection);
         }, _config->logPath());
+    _transfer->setTerminalCallback([this](const TransferService::Terminal &terminal) {
+        HistoryRecord record;
+        record.session = QString::fromStdU16String(terminal.session).toStdString();
+        record.name = terminal.outgoing ? terminal.source.filename().string()
+                                        : QString::fromStdU16String(terminal.name).toStdString();
+        record.peer = QString::fromStdU16String(terminal.peer).toStdString();
+        record.size = terminal.size;
+        record.direction = terminal.outgoing ? "send" : "receive";
+        record.time = QDateTime::currentSecsSinceEpoch();
+        record.state = terminal.result == TransferService::Result::Saved ? "saved"
+            : terminal.result == TransferService::Result::Rejected ? "rejected" : "failed";
+        if (terminal.result == TransferService::Result::Failed) record.reason = "传输失败";
+        _history->write(std::move(record));
+    });
     _receiveDesk->refresh();
     ec.clear();
     std::filesystem::create_directories(_config->logPath().parent_path(), ec);
@@ -90,6 +115,7 @@ AppController::AppController(QObject *parent)
 AppController::~AppController()
 {
     _transfer.reset();
+    _history.reset();
     std::ofstream log{_config->logPath(), std::ios::app};
     log << "网络已停止\n";
 }
@@ -289,6 +315,8 @@ void AppController::connectToPeer(const QString &address, int port)
 
 // 返回最近任务的文件名
 QString AppController::transferName() const { return _transferName; }
+// 返回当前会话标识
+QString AppController::transferSession() const { return _transferSession; }
 // 返回最近任务的对端
 QString AppController::transferPeer() const { return _transferPeer; }
 // 返回最近任务的状态
@@ -327,6 +355,7 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
                          device.toStdU16String(), sender.toStdU16String())) return fail(tr("无法开始发送，请检查当前任务和网络状态。"));
     _sendError.clear();
     _transferName = QFileInfo{path}.fileName();
+    _transferSession = QString::fromStdU16String(session);
     _transferPeer = address.trimmed();
     _transferDirection = tr("发送");
     _transferState = tr("等待对方确认");
@@ -347,6 +376,24 @@ void AppController::decideOffer(bool accept)
         if (accept) _transferState = tr("正在接收");
         emit transferChanged();
     }
+}
+
+// 返回最近一次历史故障提示
+QString AppController::historyWarning() const { return _historyWarning; }
+
+// 通过存储队列查询，结果回到界面线程
+void AppController::queryHistory(const QString &session)
+{
+    _history->query(session.toStdString(), [this](std::optional<HistoryRecord> record, const std::string &error) {
+        QString message;
+        if (!error.empty()) message = tr("查询失败：%1").arg(QString::fromStdString(error));
+        else if (!record) message = tr("未找到该会话。");
+        else message = tr("%1 · %2 · %3 字节 · %4 · %5")
+            .arg(QString::fromStdString(record->session), QString::fromStdString(record->name))
+            .arg(static_cast<qulonglong>(record->size))
+            .arg(QString::fromStdString(record->direction), QString::fromStdString(record->state));
+        QMetaObject::invokeMethod(this, [this, message] { emit historyQueryResult(message); }, Qt::QueuedConnection);
+    });
 }
 
 // 根对象为空说明 QML 加载失败，入口据此避免进入无窗口的事件循环

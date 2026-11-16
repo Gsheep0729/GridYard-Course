@@ -3,6 +3,12 @@
 
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+# 历史写入、查询和关闭排空
+add_executable(test_transfer_history test_transfer_history.cpp)
+target_link_libraries(test_transfer_history PRIVATE gridyard_storage)
+add_test(NAME test_transfer_history COMMAND test_transfer_history)
+set_tests_properties(test_transfer_history PROPERTIES TIMEOUT 60)
+
 # 分片、粘包与数据块头编解码
 add_executable(test_transfer_codec test_transfer_codec.cpp)
 target_link_libraries(test_transfer_codec PRIVATE gridyard_core)

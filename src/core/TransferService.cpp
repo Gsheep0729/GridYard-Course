@@ -40,6 +40,8 @@ struct TransferService::Impl {
     std::filesystem::path directory;  // 下一次接收使用的目录
     OfferCallback offer;  // 接收请求通知
     ResultCallback result;  // 单笔终态通知
+    TerminalCallback terminalCallback;  // 终态持久化通知
+    Terminal terminal;  // 当前会话的历史元数据
     struct Peer {
         std::unique_ptr<gy::core::FrameCodecCore> codec;  // 流式帧解码器
         std::array<std::uint8_t, 8> header{};  // 等待校验的帧头
@@ -227,7 +229,12 @@ struct TransferService::Impl {
             busy = true;
             active = id;
             receiving = std::move(candidate);
-            const Offer value{receiving->sender(), receiving->name(), receiving->size()};
+            terminal = {};
+            terminal.session = receiving->session();
+            terminal.name = receiving->name();
+            terminal.peer = receiving->sender();
+            terminal.size = receiving->size();
+            const Offer value{receiving->sender(), receiving->name(), receiving->size(), receiving->session()};
             auto callback = offer;
             if (callback) callback(value);
             return;
@@ -289,6 +296,9 @@ struct TransferService::Impl {
         pending.clear();
         sending.reset();
         receiving.reset();
+        terminal.result = state;
+        if (!terminal.session.empty() && terminalCallback) terminalCallback(terminal);
+        terminal = {};
         if (id != 0) {
             closing.insert(id);
             listener.finishPeer(id);
@@ -338,6 +348,8 @@ TransferService::~TransferService()
         impl->result = {};
         if (impl->sending) impl->sending->disconnected();
         if (impl->receiving) impl->receiving->disconnected();
+        if (impl->busy) impl->finish(Result::Failed, {});
+        impl->terminalCallback = {};
         impl->sending.reset();
         impl->receiving.reset();
         impl->peers.clear();
@@ -360,9 +372,14 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
                            std::u16string session, std::u16string senderId, std::u16string senderName)
 {
     bool admitted = false;
-    _impl->call([impl = _impl.get(), &admitted] {
+    _impl->call([impl = _impl.get(), &admitted, &session, &file, &address] {
         if (!impl->stopping.load() && !impl->busy && impl->listener.error().empty()) {
             impl->busy = true;
+            impl->terminal = {};
+            impl->terminal.session = session;
+            impl->terminal.source = file;
+            impl->terminal.peer.assign(address.begin(), address.end());
+            impl->terminal.outgoing = true;
             admitted = true;
         }
     });
@@ -370,6 +387,9 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
     _impl->post([impl = _impl.get(), address, port, file, session = std::move(session),
                  senderId = std::move(senderId), senderName = std::move(senderName)] {
         if (impl->stopping.load()) return;
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(file, ec);
+        if (!ec) impl->terminal.size = size;
         auto prepared = std::make_shared<SendSession>(file, session, senderId, senderName);
         if (impl->stopping.load()) return;
         if (prepared->state() == SendSession::State::Failed) {
@@ -384,6 +404,14 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
         });
     });
     return true;
+}
+
+// 在业务线程更新终态通知入口
+void TransferService::setTerminalCallback(TerminalCallback callback)
+{
+    _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
+        impl->terminalCallback = std::move(callback);
+    });
 }
 
 // 通过独立连接探测端点，不参与传输会话

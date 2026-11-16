@@ -78,6 +78,8 @@ ReceiveSession::ReceiveSession(std::string_view request, std::filesystem::path d
 ReceiveSession::~ReceiveSession() = default;
 // 供网络与界面判断当前阶段
 ReceiveSession::State ReceiveSession::state() const { return _state; }
+// 返回请求中的会话标识
+const std::u16string &ReceiveSession::session() const { return _session; }
 // 返回请求中的来源名称
 const std::u16string &ReceiveSession::sender() const { return _sender; }
 // 返回请求中的文件名

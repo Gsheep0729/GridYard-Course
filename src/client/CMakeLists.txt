@@ -18,6 +18,7 @@ set(GRIDYARD_CLIENT_QML_FILES
     ui/WorkspacePanel.qml
     ui/SettingsCard.qml
     ui/AppSwitch.qml
+    ui/Toast.qml
 )
 
 set(GRIDYARD_CLIENT_UTIL_FILES

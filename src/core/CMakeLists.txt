@@ -1,6 +1,8 @@
 # 核心业务层与数据层：两个目标都不链接任何 Qt 目标，
 # 一旦误引入 Qt 头文件就会在编译期失败，边界不靠约定维持。
 
+find_package(Threads REQUIRED)
+
 add_library(gridyard_storage STATIC
     storage/ReceiveDirectory.h
     storage/ReceiveDirectory.cpp
@@ -9,9 +11,18 @@ add_library(gridyard_storage STATIC
     storage/IncomingFile.h
     storage/IncomingFile.cpp
     storage/PicoSha2.h
+    storage/sqlite_conn.h
+    storage/sqlite_conn.cpp
+    storage/sqlite_stmt.h
+    storage/sqlite_stmt.cpp
+    storage/sqlite_tx.h
+    storage/sqlite_tx.cpp
+    storage/TransferHistory.h
+    storage/TransferHistory.cpp
 )
 target_compile_features(gridyard_storage PUBLIC cxx_std_23)
-target_include_directories(gridyard_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(gridyard_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(gridyard_storage PUBLIC sqlite3_vendor Threads::Threads)
 
 add_library(gridyard_core STATIC
     ReceiveDesk.h
@@ -42,7 +53,6 @@ target_compile_features(gridyard_core PUBLIC cxx_std_23)
 target_include_directories(gridyard_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(gridyard_core PUBLIC gridyard_storage)
 
-find_package(Threads REQUIRED)
 add_library(gridyard_network STATIC
     ../shared/net/TcpListener.h
     ../shared/net/TcpListener.cpp
