@@ -35,8 +35,12 @@ public:
         std::uint64_t size{0};  // 文件大小
         bool outgoing{false};  // 发送方向
         Result result{Result::Failed};  // 收发终态
+        std::uint64_t processed{0};  // 已处理字节数
+        std::filesystem::path savedPath;  // 接收端保存位置
     };
     using TerminalCallback = std::function<void(const Terminal &)>;
+    using ProgressCallback = std::function<void(const std::u16string &, std::uint64_t, std::uint64_t)>;
+    using ReceiptSender = std::function<bool(const std::function<bool()> &)>;
 
     // 回调在业务线程执行，界面操作须投递，析构须在其他线程完成
     // 创建监听器并配置接收目录与事件通知
@@ -55,6 +59,10 @@ public:
               std::u16string session, std::u16string senderId, std::u16string senderName);
     // 设置终态持久化回调，回调在业务线程执行
     void setTerminalCallback(TerminalCallback callback);
+    // 设置业务线程的字节进度通知
+    void setProgressCallback(ProgressCallback callback);
+    // 设置同步执行的回执发送策略，空策略使用默认网络发送
+    void setReceiptSender(ReceiptSender sender);
     // 测试连接可达性，结果由网络线程回调
     void connectToHost(const std::string &address, std::uint16_t port,
                        std::function<void(const std::string &)> callback);

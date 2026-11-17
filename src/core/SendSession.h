@@ -29,6 +29,8 @@ public:
 
     // 返回当前阶段
     State state() const;
+    // 返回请求中声明的文件长度
+    std::uint64_t size() const;
     // 返回待发送的请求载荷，失败时为空
     const std::string &request() const;
     // 处理对端接受或拒绝载荷

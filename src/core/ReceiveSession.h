@@ -40,6 +40,8 @@ public:
     const std::u16string &name() const;
     // 返回声明的文件大小
     std::uint64_t size() const;
+    // 返回成功写入的字节数
+    std::uint64_t received() const;
     // 返回成功保存后的实际路径
     const std::filesystem::path &savedPath() const;
     // 接受或拒绝请求，返回发送给对端的响应载荷

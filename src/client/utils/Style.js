@@ -136,6 +136,7 @@ const Type = {
 
 // 圆角谱系：只保留本窗口实际使用的方角半径档位
 const Radius = {
+    badge: 6,
     sm: 8,
     md: 10,
     lg: 12
@@ -163,7 +164,8 @@ const Size = {
 
 // 动效时长（毫秒）：悬停与按下反馈使用同一档
 const Motion = {
-    base: 160
+    base: 160,
+    slow: 180
 }
 
 // 三栏分栏与窗口尺寸：与完整版同宽，保证版式延续

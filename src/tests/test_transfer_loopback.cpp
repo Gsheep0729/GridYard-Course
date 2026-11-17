@@ -29,6 +29,7 @@ struct Events {
     std::vector<TransferService::Result> results;  // 终态列表
     std::vector<std::filesystem::path> paths;  // 发布路径列表
     std::vector<TransferService::Terminal> terminals;  // 持久化入口收到的终态
+    std::vector<std::uint64_t> progress;  // 已处理字节通知
 
     // 等待指定数量的请求
     bool waitOffers(unsigned count)
@@ -81,6 +82,14 @@ int main()
             }, [&](auto result, const auto &path) { receiverEvents.add(result, path); }};
         TransferService sender{0, source, {}, [&](auto result, const auto &path) { senderEvents.add(result, path); }};
         TransferService other{0, source, {}, [&](auto result, const auto &path) { otherEvents.add(result, path); }};
+        receiver.setProgressCallback([&](const auto &, auto processed, auto) {
+            std::lock_guard lock{receiverEvents.mutex};
+            receiverEvents.progress.push_back(processed);
+        });
+        sender.setProgressCallback([&](const auto &, auto processed, auto) {
+            std::lock_guard lock{senderEvents.mutex};
+            senderEvents.progress.push_back(processed);
+        });
         receiver.setTerminalCallback([&](const auto &terminal) {
             std::lock_guard lock{receiverEvents.mutex};
             receiverEvents.terminals.push_back(terminal);
@@ -115,7 +124,12 @@ int main()
                  || senderEvents.terminals[0].session != u"session" || !senderEvents.terminals[0].outgoing
                  || senderEvents.terminals[0].size != 9 * 1024 * 1024
                  || receiverEvents.terminals[0].session != u"session" || receiverEvents.terminals[0].outgoing
-                 || receiverEvents.terminals[0].name != u"sample.bin") outcome = 20;
+                 || receiverEvents.terminals[0].name != u"sample.bin"
+                 || senderEvents.terminals[0].processed != 9 * 1024 * 1024
+                 || receiverEvents.terminals[0].processed != 9 * 1024 * 1024
+                 || senderEvents.progress.size() < 3 || receiverEvents.progress.size() < 3
+                 || senderEvents.progress.back() != 9 * 1024 * 1024
+                 || receiverEvents.progress.back() != 9 * 1024 * 1024) outcome = 20;
         else if (std::filesystem::file_size(receiverEvents.paths[0]) != 9 * 1024 * 1024) outcome = 4;
         else if (!run(source / "empty.bin", 2, true) || std::filesystem::file_size(receiverEvents.paths[1]) != 0) outcome = 5;
         else if (!run(source / "sample.bin", 3, true) || receiverEvents.paths[0] == receiverEvents.paths[2]) outcome = 6;

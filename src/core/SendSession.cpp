@@ -78,6 +78,8 @@ SendSession::SendSession(const std::filesystem::path &file, std::u16string sessi
 
 // 返回会话当前阶段
 SendSession::State SendSession::state() const { return _state; }
+// 返回请求中声明的文件长度
+std::uint64_t SendSession::size() const { return _size; }
 // 供网络连接发送请求帧
 const std::string &SendSession::request() const { return _request; }
 

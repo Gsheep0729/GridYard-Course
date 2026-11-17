@@ -10,10 +10,12 @@
 
 #include "core/AppController.h"
 #include "storage/TransferHistory.h"
+#include "TransferService.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QProcess>
 #include <QSocketNotifier>
@@ -24,7 +26,38 @@
 #include <functional>
 #include <future>
 #include <iostream>
+#include <thread>
 #include <unistd.h>
+
+class ControllerTransferProbe {
+public:
+    // 模拟回执入队失败
+    static void failReceipt(AppController *controller)
+    {
+        controller->_transfer->setReceiptSender([](const auto &) { return false; });
+    }
+    // 在界面线程建立一笔待验证任务
+    static void begin(AppController *controller, const QString &session)
+    {
+        controller->_progress.begin(session, 10);
+        controller->_transferSession = session;
+        controller->_transferDirection = QStringLiteral("发送");
+        controller->_transferState = QStringLiteral("等待对方确认");
+        controller->_transferBusy = true;
+        controller->_offerPending = false;
+        controller->_transferPath.clear();
+    }
+    // 模拟业务线程投递的旧事件及终态后的事件
+    static void post(AppController *controller)
+    {
+        controller->postTransferProgress(QStringLiteral("old"), 5, 10);
+        controller->postTransferTerminal(QStringLiteral("old"), {}, 10, 10, true, false);
+        controller->postTransferProgress(QStringLiteral("current"), 4, 10);
+        controller->postTransferTerminal(QStringLiteral("current"), QStringLiteral("saved"), 10, 10, true, false);
+        controller->postTransferProgress(QStringLiteral("current"), 10, 10);
+        controller->postTransferTerminal(QStringLiteral("current"), QStringLiteral("wrong"), 10, 10, false, false);
+    }
+};
 
 namespace {
 // 等待控制器状态更新并保持事件循环可执行
@@ -41,11 +74,12 @@ bool waitUntil(const std::function<bool()> &condition)
 }
 
 // 子进程在独立实例中自动处理指定顺序的接收请求
-int receive(QGuiApplication &application, const QString &directory)
+int receive(QGuiApplication &application, const QString &directory, bool failReceipt)
 {
     application.setProperty("instanceNumber", 2);
     auto *controller = AppController::singleton();
     if (controller->networkStatus().contains(QStringLiteral("失败"))) return 2;
+    if (failReceipt) ControllerTransferProbe::failReceipt(controller);
     controller->beginSettings();
     const auto original = controller->settingsDraftPath();
     controller->setSettingsDraftFolder(QUrl{QStringLiteral("https://example.invalid/path")});
@@ -60,9 +94,14 @@ int receive(QGuiApplication &application, const QString &directory)
     if (controller->settingsDraftPath() != directory) return 3;
     int offers = 0;
     QObject::connect(controller, &AppController::transferChanged, &application, [&] {
-        if (!controller->offerPending()) return;
-        ++offers;
-        controller->decideOffer(offers != 4);
+        if (controller->offerPending()) {
+            ++offers;
+            controller->decideOffer(offers != 4);
+        } else if (failReceipt && !controller->transferBusy() && offers > 0) {
+            std::cout << (controller->transferState() == QStringLiteral("已完成")
+                          && controller->transferPath() == directory + QStringLiteral("/sample.bin")
+                          ? "receiver-saved\n" : "receiver-failed\n") << std::flush;
+        }
     });
     QSocketNotifier input{STDIN_FILENO, QSocketNotifier::Read};
     QObject::connect(&input, &QSocketNotifier::activated, &application, [&] {
@@ -93,7 +132,8 @@ int main(int argc, char *argv[])
 {
     QTemporaryDir home;
     if (!home.isValid()) return 1;
-    const bool childMode = argc == 3 && QByteArray{argv[1]} == "--receiver";
+    const bool childMode = argc == 3 && (QByteArray{argv[1]} == "--receiver" || QByteArray{argv[1]} == "--receiver-fail");
+    const bool failReceipt = argc > 1 && (QByteArray{argv[1]} == "--receipt-failure" || QByteArray{argv[1]} == "--receiver-fail");
     if (!childMode) {
         qputenv("HOME", home.path().toUtf8());
         qputenv("XDG_CONFIG_HOME", (home.path() + "/config").toUtf8());
@@ -103,7 +143,7 @@ int main(int argc, char *argv[])
         qputenv("QT_QUICK_BACKEND", "software");
     }
     QGuiApplication application{argc, argv};
-    if (childMode) return receive(application, QString::fromLocal8Bit(argv[2]));
+    if (childMode) return receive(application, QString::fromLocal8Bit(argv[2]), failReceipt);
     application.setProperty("instanceNumber", 1);
     const QString receivePath = home.path() + "/chosen";
     const QString samplePath = home.path() + "/sample.bin";
@@ -116,7 +156,8 @@ int main(int argc, char *argv[])
     if (!empty.open(QIODevice::WriteOnly)) return 5;
     empty.close();
     Child child;
-    child.process.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--receiver"), receivePath});
+    child.process.start(QCoreApplication::applicationFilePath(),
+                        {failReceipt ? QStringLiteral("--receiver-fail") : QStringLiteral("--receiver"), receivePath});
     if (!child.process.waitForStarted(5000)) return 6;
     QElapsedTimer startup;
     startup.start();
@@ -131,8 +172,43 @@ int main(int argc, char *argv[])
     if (sender->networkStatus().contains(QStringLiteral("失败"))) return 7;
     const auto send = [&](const QString &address, const QString &path, const QString &expected) {
         if (!sender->sendFile(address, 35120, QUrl::fromLocalFile(path)).isEmpty()) return false;
-        return waitUntil([&] { return !sender->transferBusy(); }) && sender->transferState() == expected;
+        if (!waitUntil([&] { return !sender->transferBusy(); }) || sender->transferState() != expected) return false;
+        if (expected != QStringLiteral("已完成")) return true;
+        const auto size = QFileInfo{path}.size();
+        return sender->transferRatio() == 1.0
+            && sender->transferBytes() == QStringLiteral("%1 / %1 字节").arg(size);
     };
+    if (failReceipt) {
+        int failureResult = 0;
+        if (!send(QStringLiteral("127.0.0.1"), samplePath, QStringLiteral("传输失败"))) failureResult = 20;
+        const auto session = sender->transferSession().toStdString();
+        QElapsedTimer receiverWait;
+        receiverWait.start();
+        QByteArray receiverOutput;
+        while (receiverWait.elapsed() < 10000 && !receiverOutput.contains("receiver-saved\n")
+               && child.process.state() != QProcess::NotRunning) {
+            child.process.waitForReadyRead(100);
+            receiverOutput += child.process.readAllStandardOutput();
+        }
+        QFile saved{receivePath + "/sample.bin"};
+        if (!receiverOutput.contains("receiver-saved\n") || !saved.open(QIODevice::ReadOnly)
+            || saved.readAll() != content) failureResult = 21;
+        AppController::shutdown();
+        if (child.process.write("q", 1) != 1 || !child.process.waitForFinished(10000)
+            || child.process.exitStatus() != QProcess::NormalExit || child.process.exitCode() != 0) failureResult = 22;
+        const auto checkHistory = [&](int instance, const std::string &state) {
+            const auto db = home.path().toStdString() + "/data/GridYard/instance-" + std::to_string(instance) + "/history.sqlite";
+            TransferHistory history{db, {}};
+            auto promise = std::make_shared<std::promise<std::optional<HistoryRecord>>>();
+            auto future = promise->get_future();
+            history.query(session, [promise](auto record, const auto &) { promise->set_value(std::move(record)); });
+            if (future.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return false;
+            const auto record = future.get();
+            return record && record->state == state && record->size == static_cast<std::uint64_t>(content.size());
+        };
+        if (session.empty() || !checkHistory(1, "failed") || !checkHistory(2, "saved")) failureResult = 23;
+        return failureResult;
+    }
     int result = 0;
     if (!send(QStringLiteral("127.0.0.1"), samplePath, QStringLiteral("已完成"))) result = 8;
     else if (!send(QStringLiteral("127.0.0.1"), emptyPath, QStringLiteral("已完成"))) result = 9;
@@ -151,6 +227,20 @@ int main(int argc, char *argv[])
             || !retry.open(QIODevice::ReadOnly) || !retry.readAll().isEmpty()) result = 14;
     }
     const auto session = sender->transferSession().toStdString();
+    if (result == 0) {
+        QCoreApplication::processEvents();
+        ControllerTransferProbe::begin(sender, QStringLiteral("current"));
+        int notifications = 0;
+        const auto connection = QObject::connect(sender, &AppController::transferChanged, &application,
+                                                  [&] { ++notifications; });
+        std::thread worker{[&] { ControllerTransferProbe::post(sender); }};
+        worker.join();
+        QCoreApplication::processEvents();
+        QObject::disconnect(connection);
+        if (notifications != 2 || sender->transferBusy() || sender->transferSession() != QStringLiteral("current")
+            || sender->transferState() != QStringLiteral("已完成") || sender->transferPath() != QStringLiteral("saved")
+            || sender->transferBytes() != QStringLiteral("10 / 10 字节") || sender->transferRatio() != 1.0) result = 17;
+    }
     AppController::shutdown();
     if (child.process.write("q", 1) != 1 || !child.process.waitForFinished(10000)
         || child.process.exitStatus() != QProcess::NormalExit || child.process.exitCode() != 0) result = 15;

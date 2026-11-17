@@ -13,6 +13,7 @@
 #include "ReceiveSession.h"
 #include "SendSession.h"
 #include "TcpListener.h"
+#include "codec/data_chunk_codec_core.h"
 #include "codec/frame_codec_core.h"
 
 #include <algorithm>
@@ -41,6 +42,8 @@ struct TransferService::Impl {
     OfferCallback offer;  // 接收请求通知
     ResultCallback result;  // 单笔终态通知
     TerminalCallback terminalCallback;  // 终态持久化通知
+    ProgressCallback progressCallback;  // 字节进度通知
+    ReceiptSender receiptSender;  // 回执发送策略
     Terminal terminal;  // 当前会话的历史元数据
     struct Peer {
         std::unique_ptr<gy::core::FrameCodecCore> codec;  // 流式帧解码器
@@ -53,6 +56,7 @@ struct TransferService::Impl {
     std::shared_ptr<SendSession> sending;  // 当前发送会话
     std::unique_ptr<ReceiveSession> receiving;  // 当前接收会话
     std::vector<std::uint8_t> pending;  // 等待写队列空位的数据帧
+    std::uint64_t pendingBytes{0};  // 待入队的数据字节数
     PeerId active{0};  // 当前任务的连接
     bool busy{false};  // 准备、连接及传输期间均占用
     std::mutex queueMutex;  // 保护业务任务队列
@@ -254,11 +258,15 @@ struct TransferService::Impl {
             finish(sending->state() == SendSession::State::Saved ? Result::Saved : Result::Failed, {});
         } else if (receiving && type == chunkType && receiving->state() == ReceiveSession::State::Receiving) {
             const auto response = receiving->chunk(payload);
+            terminal.processed = receiving->received();
+            if (progressCallback) progressCallback(terminal.session, terminal.processed, terminal.size);
             if (!response.empty()) {
                 const bool saved = receiving->state() == ReceiveSession::State::Saved;
                 const auto path = receiving->savedPath();
-                if (!write(id, receiptType, response)) finish(Result::Failed, {});
-                else finish(saved ? Result::Saved : Result::Failed, path);
+                const auto sendReceipt = [this, id, &response] { return write(id, receiptType, response); };
+                if (receiptSender) receiptSender(sendReceipt);
+                else sendReceipt();
+                finish(saved ? Result::Saved : Result::Failed, path);
             }
         } else {
             finish(Result::Failed, {});
@@ -276,6 +284,7 @@ struct TransferService::Impl {
                     finish(Result::Failed, {});
                     return;
                 }
+                pendingBytes = chunk.size() - gy::core::DataChunkHeaderCodec::kHeaderSize;
                 pending = gy::core::FrameCodecCore::build(chunkType, chunk);
                 if (pending.empty()) {
                     finish(Result::Failed, {});
@@ -283,20 +292,26 @@ struct TransferService::Impl {
                 }
             }
             if (!listener.write(active, pending)) return;
+            terminal.processed += pendingBytes;
+            pendingBytes = 0;
             pending.clear();
+            if (progressCallback) progressCallback(terminal.session, terminal.processed, terminal.size);
         }
     }
 
     // 结束单笔任务并让排队的响应或回执先写出
     void finish(Result state, const std::filesystem::path &path)
     {
+        if (!busy) return;
         const auto id = active;
         active = 0;
         busy = false;
         pending.clear();
+        pendingBytes = 0;
         sending.reset();
         receiving.reset();
         terminal.result = state;
+        terminal.savedPath = path;
         if (!terminal.session.empty() && terminalCallback) terminalCallback(terminal);
         terminal = {};
         if (id != 0) {
@@ -390,16 +405,21 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
         std::error_code ec;
         const auto size = std::filesystem::file_size(file, ec);
         if (!ec) impl->terminal.size = size;
+        if (impl->progressCallback) impl->progressCallback(session, 0, impl->terminal.size);
         auto prepared = std::make_shared<SendSession>(file, session, senderId, senderName);
         if (impl->stopping.load()) return;
         if (prepared->state() == SendSession::State::Failed) {
             impl->finish(Result::Failed, {});
             return;
         }
+        impl->terminal.size = prepared->size();
+        if (impl->progressCallback) impl->progressCallback(session, 0, impl->terminal.size);
         impl->sending = std::move(prepared);
-        impl->listener.connectToHost(address, port, [impl](const std::string &error) {
+        impl->listener.connectToHost(address, port, [impl, session](const std::string &error) {
             if (!error.empty()) {
-                impl->post([impl] { if (impl->busy) impl->finish(Result::Failed, {}); });
+                impl->post([impl, session] {
+                    if (impl->busy && impl->terminal.session == session) impl->finish(Result::Failed, {});
+                });
             }
         });
     });
@@ -411,6 +431,22 @@ void TransferService::setTerminalCallback(TerminalCallback callback)
 {
     _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
         impl->terminalCallback = std::move(callback);
+    });
+}
+
+// 在业务线程更新进度通知入口
+void TransferService::setProgressCallback(ProgressCallback callback)
+{
+    _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
+        impl->progressCallback = std::move(callback);
+    });
+}
+
+// 在业务线程更新回执发送策略
+void TransferService::setReceiptSender(ReceiptSender sender)
+{
+    _impl->call([impl = _impl.get(), sender = std::move(sender)]() mutable {
+        impl->receiptSender = std::move(sender);
     });
 }
 

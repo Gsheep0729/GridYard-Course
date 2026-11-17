@@ -489,6 +489,17 @@ Rectangle {
     Rectangle {
         id: taskCard
         objectName: "transferTaskCard"
+        readonly property bool transferring: AppController.transferState === qsTr("正在发送")
+                                             || AppController.transferState === qsTr("正在接收")
+        readonly property bool completed: AppController.transferState === qsTr("已完成")
+        readonly property bool failed: AppController.transferState === qsTr("传输失败")
+                                       || AppController.transferState === qsTr("已拒绝")
+        readonly property color statusForeground: completed ? Style.Color.statusOkFg
+                                                  : failed ? Style.Color.statusErrFg
+                                                  : transferring ? Style.Color.primaryStrong : Style.Color.statusWarnFg
+        readonly property color statusBackground: completed ? Style.Color.statusOkBg
+                                                  : failed ? Style.Color.statusErrBgCard
+                                                  : transferring ? Style.Color.primarySoft : Style.Color.statusWarnBg
         anchors.left: infoCard.left
         anchors.right: infoCard.right
         anchors.top: infoCard.bottom
@@ -496,10 +507,11 @@ Rectangle {
         implicitHeight: taskContent.implicitHeight + Style.Space.md * 2
         visible: AppController.transferName.length > 0
         radius: Style.Radius.sm
-        color: AppController.transferState === qsTr("传输失败") || AppController.transferState === qsTr("已拒绝")
-               ? Style.Color.errorSoft : Style.Color.window
-        border.color: AppController.transferBusy ? Style.Color.warning : Style.Color.borderSoft
+        color: failed ? Style.Color.errorSoft : Style.Color.window
+        border.color: AppController.transferBusy ? (transferring ? Style.Color.primary : Style.Color.warning)
+                                                 : (completed ? Style.Color.borderSoft : Style.Color.border)
         border.width: 1
+        Behavior on border.color { ColorAnimation { duration: Style.Motion.base; easing.type: Easing.OutCubic } }
         ColumnLayout {
             id: taskContent
             anchors.fill: parent
@@ -510,21 +522,47 @@ Rectangle {
                 spacing: Style.Space.sm
                 Label {
                     text: AppController.transferDirection === qsTr("发送") ? "↑" : "↓"
-                    color: AppController.transferDirection === qsTr("发送") ? Style.Color.primary : Style.Color.receiveAccent
+                    color: taskCard.failed ? Style.Color.error
+                           : AppController.transferDirection === qsTr("发送") ? Style.Color.primary : Style.Color.receiveAccent
                     font.pixelSize: 16
                     font.bold: true
+                    Layout.alignment: Qt.AlignVCenter
+                }
+                FileTypeIcon {
+                    objectName: "transferFileTypeIcon"
+                    fileName: AppController.transferName
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
                 }
                 Label {
                     Layout.fillWidth: true
                     text: AppController.transferName
                     color: Style.Color.textMain
+                    font.pixelSize: 14
                     font.bold: true
                     elide: Text.ElideMiddle
                 }
-                Label {
-                    objectName: "transferStateLabel"
-                    text: AppController.transferState
-                    color: Style.Color.textSecondary
+                Rectangle {
+                    objectName: "statusBadge"
+                    Layout.preferredWidth: statusLabel.implicitWidth + 12
+                    Layout.preferredHeight: statusLabel.implicitHeight + 4
+                    radius: Style.Radius.badge
+                    color: taskCard.statusBackground
+                    border.width: 1
+                    border.color: taskCard.statusForeground
+                    Accessible.role: Accessible.Indicator
+                    Accessible.name: qsTr("状态：") + AppController.transferState
+                    Behavior on color { ColorAnimation { duration: Style.Motion.base; easing.type: Easing.OutCubic } }
+                    Label {
+                        id: statusLabel
+                        objectName: "transferStateLabel"
+                        anchors.centerIn: parent
+                        text: AppController.transferState
+                        font.pixelSize: Style.Type.badge
+                        color: taskCard.statusForeground
+                        font.bold: true
+                        Accessible.ignored: true
+                    }
                 }
             }
             Label {
@@ -533,6 +571,32 @@ Rectangle {
                 color: Style.Color.textMuted
                 elide: Text.ElideMiddle
                 font.pixelSize: Style.Type.caption
+            }
+            ProgressBar {
+                objectName: "transferProgressBar"
+                from: 0
+                to: 100
+                value: AppController.transferRatio * 100
+                Layout.fillWidth: true
+                visible: taskCard.transferring || taskCard.completed
+                Behavior on value { SmoothedAnimation { duration: Style.Motion.slow } }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    objectName: "transferBytesLabel"
+                    text: AppController.transferBytes
+                    font.pixelSize: 12
+                    color: Style.Color.textSecondary
+                }
+                Item { Layout.fillWidth: true }
+                Label {
+                    text: Math.floor(AppController.transferRatio * 100) + "%"
+                    visible: taskCard.transferring || taskCard.completed
+                    font.pixelSize: 12
+                    font.bold: true
+                    color: Style.Color.primary
+                }
             }
             Label {
                 Layout.fillWidth: true

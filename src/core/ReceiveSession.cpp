@@ -86,6 +86,8 @@ const std::u16string &ReceiveSession::sender() const { return _sender; }
 const std::u16string &ReceiveSession::name() const { return _name; }
 // 返回请求中的声明大小
 std::uint64_t ReceiveSession::size() const { return _size; }
+// 返回已写入的字节数
+std::uint64_t ReceiveSession::received() const { return _received; }
 // 返回发布后的实际位置
 const std::filesystem::path &ReceiveSession::savedPath() const { return _savedPath; }
 

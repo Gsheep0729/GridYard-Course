@@ -16,6 +16,8 @@
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 
+#include "TransferProgress.h"
+
 #include <memory>
 
 class QQmlEngine;
@@ -49,6 +51,8 @@ private:
     Q_PROPERTY(QString transferDirection READ transferDirection NOTIFY transferChanged)
     Q_PROPERTY(QString transferPath READ transferPath NOTIFY transferChanged)
     Q_PROPERTY(QString offerSize READ offerSize NOTIFY transferChanged)
+    Q_PROPERTY(QString transferBytes READ transferBytes NOTIFY transferChanged)
+    Q_PROPERTY(double transferRatio READ transferRatio NOTIFY transferChanged)
     Q_PROPERTY(QString sendError READ sendError NOTIFY transferChanged)
     Q_PROPERTY(bool transferBusy READ transferBusy NOTIFY transferChanged)
     Q_PROPERTY(bool offerPending READ offerPending NOTIFY transferChanged)
@@ -114,6 +118,10 @@ public:
     QString transferPath() const;
     // 返回待确认文件大小
     QString offerSize() const;
+    // 返回处理字节与总字节文字
+    QString transferBytes() const;
+    // 返回展示用进度比例
+    double transferRatio() const;
     // 返回最近一次发送输入错误
     QString sendError() const;
     // 返回当前是否占用一笔任务
@@ -151,6 +159,12 @@ signals:
     void developerLaunchResult(const QString &message);
 
 private:
+    friend class ControllerTransferProbe;
+    // 从业务线程排队通知字节进度
+    void postTransferProgress(const QString &session, quint64 processed, quint64 total);
+    // 从业务线程排队通知传输终态
+    void postTransferTerminal(const QString &session, const QString &path, quint64 processed,
+                              quint64 total, bool saved, bool rejected);
     // 只由进程入口与 QML 单例工厂经 singleton() 构造
     explicit AppController(QObject *parent);
 
@@ -164,6 +178,7 @@ private:
     QString _historyWarning;  // 最近存储故障
     std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
     QString _settingsDraftPath;  // 设置页未保存的接收路径
+    TransferProgress _progress;  // 当前会话的字节与终态
     QString _transferName;  // 当前或最近任务文件名
     QString _transferSession;  // 当前或最近会话标识
     QString _transferPeer;  // 当前任务对端

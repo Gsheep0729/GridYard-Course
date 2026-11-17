@@ -16,6 +16,7 @@ set(GRIDYARD_CLIENT_QML_FILES
     ui/BrandRail.qml
     ui/ReceiveSidebar.qml
     ui/WorkspacePanel.qml
+    ui/FileTypeIcon.qml
     ui/SettingsCard.qml
     ui/AppSwitch.qml
     ui/Toast.qml
@@ -42,6 +43,14 @@ qt_add_qml_module(appGridYard
 
     RESOURCES
         icons/folder.svg
+        icons/file-archive.svg
+        icons/file-audio.svg
+        icons/file-code.svg
+        icons/file-document.svg
+        icons/file-executable.svg
+        icons/file-generic.svg
+        icons/file-image.svg
+        icons/file-video.svg
         icons/gridyard.png
 )
 

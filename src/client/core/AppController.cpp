@@ -66,6 +66,7 @@ AppController::AppController(QObject *parent)
             const auto size = QString::number(static_cast<qulonglong>(offer.size));
             const auto session = QString::fromStdU16String(offer.session);
             QMetaObject::invokeMethod(this, [this, name, sender, size, session] {
+                _progress.begin(session, size.toULongLong());
                 _transferName = name;
                 _transferSession = session;
                 _transferPeer = sender;
@@ -78,18 +79,10 @@ AppController::AppController(QObject *parent)
                 emit transferChanged();
             }, Qt::QueuedConnection);
         },
-        [this](TransferService::Result result, const std::filesystem::path &path) {
-            const auto savedPath = QString::fromStdString(path.string());
-            QMetaObject::invokeMethod(this, [this, result, savedPath] {
-                _transferBusy = false;
-                _offerPending = false;
-                _transferPath = savedPath;
-                if (result == TransferService::Result::Saved) _transferState = tr("已完成");
-                else if (result == TransferService::Result::Rejected) _transferState = tr("已拒绝");
-                else _transferState = tr("传输失败");
-                emit transferChanged();
-            }, Qt::QueuedConnection);
-        }, _config->logPath());
+        TransferService::ResultCallback{}, _config->logPath());
+    _transfer->setProgressCallback([this](const std::u16string &id, std::uint64_t processed, std::uint64_t total) {
+        postTransferProgress(QString::fromStdU16String(id), processed, total);
+    });
     _transfer->setTerminalCallback([this](const TransferService::Terminal &terminal) {
         HistoryRecord record;
         record.session = QString::fromStdU16String(terminal.session).toStdString();
@@ -103,12 +96,43 @@ AppController::AppController(QObject *parent)
             : terminal.result == TransferService::Result::Rejected ? "rejected" : "failed";
         if (terminal.result == TransferService::Result::Failed) record.reason = "传输失败";
         _history->write(std::move(record));
+        postTransferTerminal(QString::fromStdU16String(terminal.session),
+                             QString::fromStdString(terminal.savedPath.string()),
+                             terminal.processed, terminal.size,
+                             terminal.result == TransferService::Result::Saved,
+                             terminal.result == TransferService::Result::Rejected);
     });
     _receiveDesk->refresh();
     ec.clear();
     std::filesystem::create_directories(_config->logPath().parent_path(), ec);
     std::ofstream log{_config->logPath(), std::ios::app};
     log << networkStatus().toStdString() << '\n';
+}
+
+// 将业务线程的字节通知排队到界面线程
+void AppController::postTransferProgress(const QString &session, quint64 processed, quint64 total)
+{
+    QMetaObject::invokeMethod(this, [this, session, processed, total] {
+        if (!_progress.update(session, processed, total)) return;
+        if (!_offerPending && processed > 0) _transferState = _transferDirection == tr("发送") ? tr("正在发送") : tr("正在接收");
+        emit transferChanged();
+    }, Qt::QueuedConnection);
+}
+
+// 将业务终态排队到界面线程，历史写入独立处理
+void AppController::postTransferTerminal(const QString &session, const QString &path, quint64 processed,
+                                         quint64 total, bool saved, bool rejected)
+{
+    QMetaObject::invokeMethod(this, [this, session, path, processed, total, saved, rejected] {
+        if (!_progress.finish(session, processed, total, saved)) return;
+        _transferBusy = false;
+        _offerPending = false;
+        _transferPath = path;
+        if (saved) _transferState = tr("已完成");
+        else if (rejected) _transferState = tr("已拒绝");
+        else _transferState = tr("传输失败");
+        emit transferChanged();
+    }, Qt::QueuedConnection);
 }
 
 // 先排空网络再销毁界面与其他对象
@@ -327,6 +351,13 @@ QString AppController::transferDirection() const { return _transferDirection; }
 QString AppController::transferPath() const { return _transferPath; }
 // 返回待确认文件的大小
 QString AppController::offerSize() const { return _offerSize; }
+// 展示准确字节数，终态仍保留
+QString AppController::transferBytes() const
+{
+    return tr("%1 / %2 字节").arg(_progress.processed()).arg(_progress.total());
+}
+// 展示当前处理比例
+double AppController::transferRatio() const { return _progress.ratio(); }
 // 返回发送输入错误
 QString AppController::sendError() const { return _sendError; }
 // 返回任务占用状态
@@ -354,6 +385,7 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
                          std::filesystem::path{path.toStdString()}, session,
                          device.toStdU16String(), sender.toStdU16String())) return fail(tr("无法开始发送，请检查当前任务和网络状态。"));
     _sendError.clear();
+    _progress.begin(QString::fromStdU16String(session), 0);
     _transferName = QFileInfo{path}.fileName();
     _transferSession = QString::fromStdU16String(session);
     _transferPeer = address.trimmed();

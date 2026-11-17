@@ -99,6 +99,12 @@ target_link_libraries(test_app_launch PRIVATE Qt6::Test)
 add_dependencies(test_app_launch appGridYard)
 add_test(NAME test_app_launch COMMAND test_app_launch)
 
+# 界面会话的进度与终态保护
+add_executable(test_transfer_progress test_transfer_progress.cpp)
+target_include_directories(test_transfer_progress PRIVATE ${CMAKE_SOURCE_DIR}/client)
+target_link_libraries(test_transfer_progress PRIVATE Qt6::Core)
+add_test(NAME test_transfer_progress COMMAND test_transfer_progress)
+
 # 两个隔离进程经实际控制器接口进行单文件收发
 add_executable(test_controller_transfer
     test_controller_transfer.cpp
@@ -109,6 +115,10 @@ target_include_directories(test_controller_transfer PRIVATE ${CMAKE_SOURCE_DIR}/
 target_link_libraries(test_controller_transfer PRIVATE gridyard_core Qt6::Quick Qt6::QuickControls2)
 add_test(NAME test_controller_transfer COMMAND test_controller_transfer)
 set_tests_properties(test_controller_transfer PROPERTIES TIMEOUT 120)
+
+# 已发布文件的回执入队失败及双端历史
+add_test(NAME test_receipt_enqueue_failure COMMAND test_controller_transfer --receipt-failure)
+set_tests_properties(test_receipt_enqueue_failure PROPERTIES TIMEOUT 120)
 
 # 隔离环境中验证两个产品进程的真实回环连接
 add_executable(test_app_instances test_app_instances.cpp)
