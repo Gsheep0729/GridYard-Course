@@ -53,4 +53,9 @@ TransferRspInbound parseTransferRspInbound(std::string_view bytes);
 ChunkAckInbound parseChunkAckInbound(std::string_view bytes);
 TransferCancelInbound parseTransferCancelInbound(std::string_view bytes);
 
+// 按取消帧格式编码会话和原因
+std::string encodeTransferCancel(std::u16string_view session, std::u16string_view reason);
+// 校验取消帧属于当前会话
+bool validTransferCancel(std::string_view bytes, std::u16string_view session);
+
 }  // namespace gy::core

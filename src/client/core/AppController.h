@@ -132,6 +132,8 @@ public:
     Q_INVOKABLE QString sendFile(const QString &address, int port, const QUrl &file);
     // 接受或拒绝当前接收请求
     Q_INVOKABLE void decideOffer(bool accept);
+    // 取消当前任务，结果由业务线程通知
+    Q_INVOKABLE void cancelTransfer();
     // 返回最近一次历史存储故障提示
     QString historyWarning() const;
     // 按会话标识异步查询历史
@@ -164,7 +166,8 @@ private:
     void postTransferProgress(const QString &session, quint64 processed, quint64 total);
     // 从业务线程排队通知传输终态
     void postTransferTerminal(const QString &session, const QString &path, quint64 processed,
-                              quint64 total, bool saved, bool rejected);
+                              quint64 total, bool saved, bool rejected, bool disconnected = false,
+                              bool cancelled = false);
     // 只由进程入口与 QML 单例工厂经 singleton() 构造
     explicit AppController(QObject *parent);
 

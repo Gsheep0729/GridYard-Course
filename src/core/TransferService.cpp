@@ -15,6 +15,7 @@
 #include "TcpListener.h"
 #include "codec/data_chunk_codec_core.h"
 #include "codec/frame_codec_core.h"
+#include "codec/transfer_control_parser.h"
 
 #include <algorithm>
 #include <array>
@@ -34,6 +35,7 @@ constexpr std::uint32_t requestType = 0x0101;
 constexpr std::uint32_t responseType = 0x0102;
 constexpr std::uint32_t chunkType = 0x0201;
 constexpr std::uint32_t receiptType = 0x0301;
+constexpr std::uint32_t cancelType = 0x0401;
 }
 
 struct TransferService::Impl {
@@ -44,6 +46,7 @@ struct TransferService::Impl {
     TerminalCallback terminalCallback;  // 终态持久化通知
     ProgressCallback progressCallback;  // 字节进度通知
     ReceiptSender receiptSender;  // 回执发送策略
+    OpenDispatcher openDispatcher;  // 连接打开通知派发策略
     Terminal terminal;  // 当前会话的历史元数据
     struct Peer {
         std::unique_ptr<gy::core::FrameCodecCore> codec;  // 流式帧解码器
@@ -59,6 +62,7 @@ struct TransferService::Impl {
     std::uint64_t pendingBytes{0};  // 待入队的数据字节数
     PeerId active{0};  // 当前任务的连接
     bool busy{false};  // 准备、连接及传输期间均占用
+    bool cancelling{false};  // 等待取消确认或保存回执
     std::mutex queueMutex;  // 保护业务任务队列
     std::condition_variable queueReady;  // 唤醒业务线程
     std::deque<std::function<void()>> queue;  // 按到达顺序处理的任务
@@ -195,7 +199,8 @@ struct TransferService::Impl {
                 const auto header = gy::core::FrameCodecCore::peekHeader(peer.header);
                 constexpr std::size_t maxChunk = 8 * 1024 * 1024 + 20;
                 if (!header || (header->type != requestType && header->type != responseType
-                                && header->type != chunkType && header->type != receiptType)
+                                && header->type != chunkType && header->type != receiptType
+                                && header->type != cancelType)
                     || header->length > (header->type == chunkType ? maxChunk : gy::core::frame::kMaxControlPayload)) {
                     failPeer(id);
                     return;
@@ -248,7 +253,19 @@ struct TransferService::Impl {
             listener.closePeer(id);
             return;
         }
-        if (sending && type == responseType && sending->state() == SendSession::State::WaitingResponse) {
+        if (type == cancelType) {
+            if (!gy::core::validTransferCancel(text, terminal.session)) {
+                finish(Result::Failed, {});
+            } else {
+                if (!cancelling && !write(id, cancelType, gy::core::encodeTransferCancel(terminal.session, u"取消"))) {
+                    finish(Result::Failed, {});
+                    return;
+                }
+                finish(Result::Cancelled, {});
+            }
+        } else if (cancelling && receiving && type == chunkType) {
+            return;
+        } else if (sending && type == responseType && sending->state() == SendSession::State::WaitingResponse) {
             sending->response(text);
             if (sending->state() == SendSession::State::Sending) pump();
             else if (sending->state() == SendSession::State::Rejected) finish(Result::Rejected, {});
@@ -276,7 +293,7 @@ struct TransferService::Impl {
     // 队列有空间时继续发送，取出的帧在未入队时保留
     void pump()
     {
-        while (sending && active != 0) {
+        while (sending && active != 0 && !cancelling) {
             if (pending.empty()) {
                 if (sending->state() != SendSession::State::Sending) return;
                 auto chunk = sending->nextChunk();
@@ -291,11 +308,12 @@ struct TransferService::Impl {
                     return;
                 }
             }
-            if (!listener.write(active, pending)) return;
+            if (!listener.write(active, pending, true)) return;
             terminal.processed += pendingBytes;
             pendingBytes = 0;
             pending.clear();
             if (progressCallback) progressCallback(terminal.session, terminal.processed, terminal.size);
+            return;
         }
     }
 
@@ -306,6 +324,7 @@ struct TransferService::Impl {
         const auto id = active;
         active = 0;
         busy = false;
+        cancelling = false;
         pending.clear();
         pendingBytes = 0;
         sending.reset();
@@ -340,7 +359,7 @@ struct TransferService::Impl {
             if (sending) sending->disconnected();
             if (receiving) receiving->disconnected();
             active = 0;
-            finish(Result::Failed, {});
+            finish(Result::Disconnected, {});
         }
         closing.erase(id);
     }
@@ -421,6 +440,18 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
                     if (impl->busy && impl->terminal.session == session) impl->finish(Result::Failed, {});
                 });
             }
+        }, true, [impl, session, dispatcher = impl->openDispatcher](Impl::PeerId id, const std::string &, bool) {
+            auto notify = [impl, id, session] {
+                impl->post([impl, id, session] {
+                    if (!impl->busy || impl->terminal.session != session || !impl->terminal.outgoing) {
+                        impl->listener.closePeer(id);
+                        return;
+                    }
+                    impl->opened(id, true);
+                });
+            };
+            if (dispatcher) dispatcher(std::move(notify));
+            else notify();
         });
     });
     return true;
@@ -450,6 +481,14 @@ void TransferService::setReceiptSender(ReceiptSender sender)
     });
 }
 
+// 在业务线程更新连接打开通知的派发策略
+void TransferService::setOpenDispatcher(OpenDispatcher dispatcher)
+{
+    _impl->call([impl = _impl.get(), dispatcher = std::move(dispatcher)]() mutable {
+        impl->openDispatcher = std::move(dispatcher);
+    });
+}
+
 // 通过独立连接探测端点，不参与传输会话
 void TransferService::connectToHost(const std::string &address, std::uint16_t port,
                                     std::function<void(const std::string &)> callback)
@@ -470,6 +509,31 @@ bool TransferService::decide(bool accept)
         else if (impl->receiving->state() == ReceiveSession::State::Failed) impl->finish(Result::Failed, {});
     });
     return applied;
+}
+
+// 在业务线程取消指定会话并等待对端结果
+void TransferService::cancel(std::u16string session)
+{
+    _impl->post([impl = _impl.get(), session = std::move(session)] {
+        if (!impl->busy || impl->terminal.session != session || impl->cancelling) return;
+        if (impl->receiving && impl->receiving->state() == ReceiveSession::State::Waiting) {
+            const auto response = impl->receiving->decide(false);
+            impl->finish(impl->write(impl->active, responseType, response) ? Result::Rejected : Result::Failed, {});
+            return;
+        }
+        if (impl->active == 0) {
+            impl->finish(Result::Cancelled, {});
+            return;
+        }
+        const auto payload = gy::core::encodeTransferCancel(session, u"取消");
+        if (!impl->write(impl->active, cancelType, payload)) {
+            impl->finish(Result::Failed, {});
+            return;
+        }
+        impl->cancelling = true;
+        impl->pending.clear();
+        impl->pendingBytes = 0;
+    });
 }
 
 // 保留当前会话目录，仅更新后续请求的目录

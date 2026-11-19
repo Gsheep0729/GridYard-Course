@@ -47,6 +47,13 @@ public:
         controller->_offerPending = false;
         controller->_transferPath.clear();
     }
+    // 模拟取消后的迟到终态和进度
+    static void postCancelled(AppController *controller)
+    {
+        controller->postTransferTerminal(QStringLiteral("cancelled"), {}, 4, 10, false, false, false, true);
+        controller->postTransferTerminal(QStringLiteral("cancelled"), QStringLiteral("late"), 10, 10, true, false);
+        controller->postTransferProgress(QStringLiteral("cancelled"), 10, 10);
+    }
     // 模拟业务线程投递的旧事件及终态后的事件
     static void post(AppController *controller)
     {
@@ -180,7 +187,7 @@ int main(int argc, char *argv[])
     };
     if (failReceipt) {
         int failureResult = 0;
-        if (!send(QStringLiteral("127.0.0.1"), samplePath, QStringLiteral("传输失败"))) failureResult = 20;
+        if (!send(QStringLiteral("127.0.0.1"), samplePath, QStringLiteral("连接中断"))) failureResult = 20;
         const auto session = sender->transferSession().toStdString();
         QElapsedTimer receiverWait;
         receiverWait.start();
@@ -206,7 +213,7 @@ int main(int argc, char *argv[])
             const auto record = future.get();
             return record && record->state == state && record->size == static_cast<std::uint64_t>(content.size());
         };
-        if (session.empty() || !checkHistory(1, "failed") || !checkHistory(2, "saved")) failureResult = 23;
+        if (session.empty() || !checkHistory(1, "disconnected") || !checkHistory(2, "saved")) failureResult = 23;
         return failureResult;
     }
     int result = 0;
@@ -240,6 +247,13 @@ int main(int argc, char *argv[])
         if (notifications != 2 || sender->transferBusy() || sender->transferSession() != QStringLiteral("current")
             || sender->transferState() != QStringLiteral("已完成") || sender->transferPath() != QStringLiteral("saved")
             || sender->transferBytes() != QStringLiteral("10 / 10 字节") || sender->transferRatio() != 1.0) result = 17;
+    }
+    if (result == 0) {
+        ControllerTransferProbe::begin(sender, QStringLiteral("cancelled"));
+        ControllerTransferProbe::postCancelled(sender);
+        QCoreApplication::processEvents();
+        if (sender->transferBusy() || sender->transferState() != QStringLiteral("已取消")
+            || !sender->transferPath().isEmpty() || sender->transferBytes() != QStringLiteral("4 / 10 字节")) result = 18;
     }
     AppController::shutdown();
     if (child.process.write("q", 1) != 1 || !child.process.waitForFinished(10000)

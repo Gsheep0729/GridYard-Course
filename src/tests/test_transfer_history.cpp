@@ -50,6 +50,10 @@ int main()
         auto found = query(history, first.session);
         CHECK(found && found->state == "saved" && found->name == first.name && found->size == 42);
         history.write(HistoryRecord{"session-two", "two", 0, "receive", "peer", 124, "rejected", ""});
+        history.write(HistoryRecord{"cancelled-session", "three", 10, "receive", "peer", 125, "cancelled", ""});
+        history.write(HistoryRecord{"cancelled-session", "three", 10, "receive", "peer", 126, "saved", ""});
+        const auto cancelled = query(history, "cancelled-session");
+        CHECK(cancelled && cancelled->state == "cancelled" && cancelled->time == 125);
     }
     CHECK(errors == 0);
     {

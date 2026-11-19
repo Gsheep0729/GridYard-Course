@@ -30,6 +30,24 @@ target_link_libraries(test_transfer_loopback PRIVATE gridyard_core)
 add_test(NAME test_transfer_loopback COMMAND test_transfer_loopback)
 set_tests_properties(test_transfer_loopback PROPERTIES TIMEOUT 120)
 
+# 双端取消、等待确认和取消后的重发
+add_executable(test_transfer_cancel test_transfer_cancel.cpp)
+target_link_libraries(test_transfer_cancel PRIVATE gridyard_core)
+add_test(NAME test_transfer_cancel COMMAND test_transfer_cancel)
+set_tests_properties(test_transfer_cancel PROPERTIES TIMEOUT 180)
+
+# 旧出站连接迟到时不接管重发会话
+add_executable(test_cancel_stale_connection test_cancel_stale_connection.cpp)
+target_link_libraries(test_cancel_stale_connection PRIVATE gridyard_core)
+add_test(NAME test_cancel_stale_connection COMMAND test_cancel_stale_connection)
+set_tests_properties(test_cancel_stale_connection PROPERTIES TIMEOUT 90)
+
+# 数据队列饱和时保留取消帧空间
+add_executable(test_cancel_backpressure test_cancel_backpressure.cpp)
+target_link_libraries(test_cancel_backpressure PRIVATE gridyard_core)
+add_test(NAME test_cancel_backpressure COMMAND test_cancel_backpressure)
+set_tests_properties(test_cancel_backpressure PROPERTIES TIMEOUT 120)
+
 # 两个隔离进程通过回环完成单文件传输
 add_executable(test_transfer_process test_transfer_process.cpp)
 target_link_libraries(test_transfer_process PRIVATE gridyard_core)

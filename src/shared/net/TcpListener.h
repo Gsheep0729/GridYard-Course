@@ -40,7 +40,7 @@ public:
     // 返回实际监听端口，端口为零时用于取得系统分配的端口
     std::uint16_t port() const;
     // 在写队列有空间时投递字节，单连接队列上限为 16 MiB
-    bool write(PeerId peer, const std::vector<std::uint8_t> &bytes);
+    bool write(PeerId peer, const std::vector<std::uint8_t> &bytes, bool reserveControl = false);
     // 暂停或恢复连接的读取，供后台消费形成背压
     void setReadPaused(PeerId peer, bool paused);
     // 在网络线程稍后关闭连接，允许从回调中调用
@@ -51,7 +51,8 @@ public:
     void dispatch(std::function<void()> task);
     // 在事件线程连接数字地址，完成时返回空串或错误说明
     void connectToHost(const std::string &address, std::uint16_t port,
-                       std::function<void(const std::string &)> callback, bool notifyOpen = true);
+                       std::function<void(const std::string &)> callback, bool notifyOpen = true,
+                       OpenCallback opened = {});
 
 private:
     struct Impl;

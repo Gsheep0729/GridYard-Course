@@ -153,13 +153,15 @@ TcpListener::~TcpListener()
 
 // 从事件线程创建出站连接并汇报结果
 void TcpListener::connectToHost(const std::string &address, std::uint16_t port,
-                                std::function<void(const std::string &)> callback, bool notifyOpen)
+                                std::function<void(const std::string &)> callback, bool notifyOpen,
+                                OpenCallback opened)
 {
     if (!_impl->reactor.isRunning()) {
         if (callback) callback("网络未启动");
         return;
     }
-    _impl->reactor.dispatchSync([impl = _impl.get(), address, port, notifyOpen, callback = std::move(callback)]() mutable {
+    _impl->reactor.dispatchSync([impl = _impl.get(), address, port, notifyOpen, callback = std::move(callback),
+                                 opened = std::move(opened)]() mutable {
         if (impl->stopped) {
             if (callback) callback("网络已停止");
             return;
@@ -168,10 +170,11 @@ void TcpListener::connectToHost(const std::string &address, std::uint16_t port,
         auto *socket = peer.get();
         const auto id = impl->registerPeer(socket);
         impl->peers.push_back(std::move(peer));
-        socket->connectToHost(address, port, [impl, socket, id, address, notifyOpen, callback = std::move(callback)](const std::string &error) {
+        socket->connectToHost(address, port, [impl, socket, id, address, notifyOpen, callback = std::move(callback),
+                                              opened = std::move(opened)](const std::string &error) {
             if (error.empty()) {
                 impl->log("TCP 连接已建立");
-                auto onOpened = impl->opened;
+                auto onOpened = opened ? opened : impl->opened;
                 if (notifyOpen && onOpened) onOpened(id, address, true);
                 if (!notifyOpen) {
                     impl->reactor.scheduleAfter(0, [impl, id] {
@@ -225,12 +228,14 @@ void TcpListener::stopConnections()
 std::uint16_t TcpListener::port() const { return _impl->server.serverPort(); }
 
 // 只在整个数据块可放入队列时写入
-bool TcpListener::write(PeerId peer, const std::vector<std::uint8_t> &bytes)
+bool TcpListener::write(PeerId peer, const std::vector<std::uint8_t> &bytes, bool reserveControl)
 {
-    constexpr std::size_t limit = 16 * 1024 * 1024;
+    constexpr std::size_t maximum = 16 * 1024 * 1024;
+    constexpr std::size_t reserve = 64 * 1024;
+    const std::size_t limit = reserveControl ? maximum - reserve : maximum;
     if (bytes.size() > limit || !_impl->reactor.isRunning()) return false;
     bool accepted = false;
-    _impl->reactor.dispatchSync([impl = _impl.get(), peer, &bytes, &accepted] {
+    _impl->reactor.dispatchSync([impl = _impl.get(), peer, &bytes, &accepted, limit] {
         const auto it = impl->sockets.find(peer);
         if (it == impl->sockets.end() || !it->second->isConnected()) return;
         const auto pending = static_cast<std::size_t>(it->second->bytesToWrite());

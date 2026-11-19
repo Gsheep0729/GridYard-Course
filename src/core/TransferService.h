@@ -24,7 +24,7 @@ public:
         std::uint64_t size;  // 声明长度
         std::u16string session;  // 会话标识
     };
-    enum class Result { Saved, Rejected, Failed };
+    enum class Result { Saved, Rejected, Failed, Disconnected, Cancelled };
     using OfferCallback = std::function<void(const Offer &)>;
     using ResultCallback = std::function<void(Result, const std::filesystem::path &)>;
     struct Terminal {
@@ -41,6 +41,7 @@ public:
     using TerminalCallback = std::function<void(const Terminal &)>;
     using ProgressCallback = std::function<void(const std::u16string &, std::uint64_t, std::uint64_t)>;
     using ReceiptSender = std::function<bool(const std::function<bool()> &)>;
+    using OpenDispatcher = std::function<void(std::function<void()>)>;
 
     // 回调在业务线程执行，界面操作须投递，析构须在其他线程完成
     // 创建监听器并配置接收目录与事件通知
@@ -63,11 +64,15 @@ public:
     void setProgressCallback(ProgressCallback callback);
     // 设置同步执行的回执发送策略，空策略使用默认网络发送
     void setReceiptSender(ReceiptSender sender);
+    // 配置连接打开通知的派发，延迟通知须在服务销毁前释放
+    void setOpenDispatcher(OpenDispatcher dispatcher);
     // 测试连接可达性，结果由网络线程回调
     void connectToHost(const std::string &address, std::uint16_t port,
                        std::function<void(const std::string &)> callback);
     // 对当前接收请求做一次决定
     bool decide(bool accept);
+    // 异步取消指定会话，等待确认时按拒绝处理
+    void cancel(std::u16string session);
     // 更新以后请求使用的接收目录
     void setDirectory(std::filesystem::path directory);
 

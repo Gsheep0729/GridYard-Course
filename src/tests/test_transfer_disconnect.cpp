@@ -11,6 +11,7 @@
 #include "SendSession.h"
 #include "TransferService.h"
 #include "codec/frame_codec_core.h"
+#include "codec/transfer_control_parser.h"
 
 #include <arpa/inet.h>
 #include <chrono>
@@ -72,6 +73,8 @@ int main()
     std::condition_variable changed;
     int offers = 0;
     int failed = 0;
+    int disconnected = 0;
+    int cancelled = 0;
     int outcome = 0;
     int second = -1;
     {
@@ -82,6 +85,8 @@ int main()
         }, [&](auto result, const auto &) {
             std::lock_guard lock{mutex};
             if (result == TransferService::Result::Failed) ++failed;
+            if (result == TransferService::Result::Disconnected) ++disconnected;
+            if (result == TransferService::Result::Cancelled) ++cancelled;
             changed.notify_all();
         }};
         const int invalid = connectLocal(receiver.port());
@@ -121,7 +126,7 @@ int main()
             ::shutdown(first, SHUT_RDWR);
             ::close(first);
             std::unique_lock lock{mutex};
-            if (!changed.wait_for(lock, std::chrono::seconds(10), [&] { return failed == 1; })) outcome = 3;
+            if (!changed.wait_for(lock, std::chrono::seconds(10), [&] { return disconnected == 1; })) outcome = 3;
         }
         if (outcome == 0 && !std::filesystem::is_empty(target)) outcome = 4;
         if (outcome == 0) {
@@ -149,7 +154,7 @@ int main()
                     if (outcome == 0 && !writeAll(bad, gy::core::FrameCodecCore::build(0x0201, session.nextChunk()))) outcome = 15;
                     {
                         std::unique_lock lock{mutex};
-                        if (outcome == 0 && !changed.wait_for(lock, std::chrono::seconds(10), [&] { return failed == 2; })) outcome = 16;
+                        if (outcome == 0 && !changed.wait_for(lock, std::chrono::seconds(10), [&] { return failed == 1 && disconnected == 1; })) outcome = 16;
                     }
                 }
                 ::close(bad);
@@ -157,7 +162,24 @@ int main()
         }
         if (outcome == 0 && !std::filesystem::is_empty(target)) outcome = 17;
         if (outcome == 0) {
-            second = begin(3);
+            const int cancelling = begin(3);
+            if (cancelling < 0) outcome = 18;
+            else {
+                const auto payload = gy::core::encodeTransferCancel(u"disconnect", u"取消");
+                const auto frame = gy::core::FrameCodecCore::build(0x0401,
+                    reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size());
+                if (!writeAll(cancelling, frame)) outcome = 19;
+                {
+                    std::unique_lock lock{mutex};
+                    if (outcome == 0 && !changed.wait_for(lock, std::chrono::seconds(10),
+                                                         [&] { return cancelled == 1; })) outcome = 20;
+                }
+                ::close(cancelling);
+            }
+        }
+        if (outcome == 0 && !std::filesystem::is_empty(target)) outcome = 21;
+        if (outcome == 0) {
+            second = begin(4);
             if (second < 0) outcome = 5;
         }
     }

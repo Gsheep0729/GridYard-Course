@@ -93,14 +93,19 @@ AppController::AppController(QObject *parent)
         record.direction = terminal.outgoing ? "send" : "receive";
         record.time = QDateTime::currentSecsSinceEpoch();
         record.state = terminal.result == TransferService::Result::Saved ? "saved"
-            : terminal.result == TransferService::Result::Rejected ? "rejected" : "failed";
+            : terminal.result == TransferService::Result::Rejected ? "rejected"
+            : terminal.result == TransferService::Result::Disconnected ? "disconnected"
+            : terminal.result == TransferService::Result::Cancelled ? "cancelled" : "failed";
         if (terminal.result == TransferService::Result::Failed) record.reason = "传输失败";
+        else if (terminal.result == TransferService::Result::Disconnected) record.reason = "连接中断";
         _history->write(std::move(record));
         postTransferTerminal(QString::fromStdU16String(terminal.session),
                              QString::fromStdString(terminal.savedPath.string()),
                              terminal.processed, terminal.size,
                              terminal.result == TransferService::Result::Saved,
-                             terminal.result == TransferService::Result::Rejected);
+                             terminal.result == TransferService::Result::Rejected,
+                             terminal.result == TransferService::Result::Disconnected,
+                             terminal.result == TransferService::Result::Cancelled);
     });
     _receiveDesk->refresh();
     ec.clear();
@@ -121,15 +126,17 @@ void AppController::postTransferProgress(const QString &session, quint64 process
 
 // 将业务终态排队到界面线程，历史写入独立处理
 void AppController::postTransferTerminal(const QString &session, const QString &path, quint64 processed,
-                                         quint64 total, bool saved, bool rejected)
+                                         quint64 total, bool saved, bool rejected, bool disconnected, bool cancelled)
 {
-    QMetaObject::invokeMethod(this, [this, session, path, processed, total, saved, rejected] {
+    QMetaObject::invokeMethod(this, [this, session, path, processed, total, saved, rejected, disconnected, cancelled] {
         if (!_progress.finish(session, processed, total, saved)) return;
         _transferBusy = false;
         _offerPending = false;
         _transferPath = path;
         if (saved) _transferState = tr("已完成");
         else if (rejected) _transferState = tr("已拒绝");
+        else if (disconnected) _transferState = tr("连接中断");
+        else if (cancelled) _transferState = tr("已取消");
         else _transferState = tr("传输失败");
         emit transferChanged();
     }, Qt::QueuedConnection);
@@ -408,6 +415,12 @@ void AppController::decideOffer(bool accept)
         if (accept) _transferState = tr("正在接收");
         emit transferChanged();
     }
+}
+
+// 将取消意图投递到当前会话所属线程
+void AppController::cancelTransfer()
+{
+    if (_transferBusy) _transfer->cancel(_transferSession.toStdU16String());
 }
 
 // 返回最近一次历史故障提示

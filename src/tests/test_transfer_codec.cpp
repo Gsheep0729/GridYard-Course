@@ -10,6 +10,7 @@
 
 #include "SingleFileRequest.h"
 #include "codec/transfer_req_encoder.h"
+#include "codec/transfer_control_parser.h"
 #include "codec/data_chunk_codec_core.h"
 #include "codec/frame_codec_core.h"
 
@@ -85,5 +86,13 @@ int main()
     request.isDirectory = true;
     CHECK(!validSingleFileRequest(TransferReqEncoder::encode(request).bytes));
     CHECK(!validSingleFileRequest("{}"));
+    const auto cancel = encodeTransferCancel(u"session\"1", u"用户取消\n");
+    CHECK(validTransferCancel(cancel, u"session\"1"));
+    CHECK(parseTransferCancelInbound(cancel).reason == u"用户取消\n");
+    CHECK(!validTransferCancel(cancel, u"session"));
+    CHECK(!validTransferCancel(cancel, u""));
+    CHECK(!validTransferCancel("{}", u"session"));
+    CHECK(!validTransferCancel("{\"session_id\":\"session\",\"reason\":1}", u"session"));
+    CHECK(!validTransferCancel("{\"session_id\":\"session\",\"reason\":\"x\"", u"session"));
     return 0;
 }

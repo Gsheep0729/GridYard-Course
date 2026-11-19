@@ -493,6 +493,8 @@ Rectangle {
                                              || AppController.transferState === qsTr("正在接收")
         readonly property bool completed: AppController.transferState === qsTr("已完成")
         readonly property bool failed: AppController.transferState === qsTr("传输失败")
+                                       || AppController.transferState === qsTr("连接中断")
+                                       || AppController.transferState === qsTr("已取消")
                                        || AppController.transferState === qsTr("已拒绝")
         readonly property color statusForeground: completed ? Style.Color.statusOkFg
                                                   : failed ? Style.Color.statusErrFg
@@ -590,6 +592,13 @@ Rectangle {
                     color: Style.Color.textSecondary
                 }
                 Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "cancelTransferButton"
+                    text: qsTr("取消")
+                    flat: true
+                    visible: AppController.transferBusy && !AppController.offerPending
+                    onClicked: AppController.cancelTransfer()
+                }
                 Label {
                     text: Math.floor(AppController.transferRatio * 100) + "%"
                     visible: taskCard.transferring || taskCard.completed

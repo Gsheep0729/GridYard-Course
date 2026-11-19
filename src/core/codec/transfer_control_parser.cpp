@@ -14,6 +14,7 @@
 #include "core/codec/transfer_control_parser.h"
 
 #include "core/codec/json_value_core.h"
+#include "core/codec/json_writer_detail.h"
 
 #include <string_view>
 
@@ -96,6 +97,28 @@ TransferCancelInbound parseTransferCancelInbound(std::string_view bytes)
     const JsonValue *reason = json.find(u"reason");
     out.reason = jsonToString(reason ? *reason : jsonUndefined());
     return out;
+}
+
+// 沿用取消帧键序和共享字符串转义
+std::string encodeTransferCancel(std::u16string_view session, std::u16string_view reason)
+{
+    std::string bytes{"{\"reason\":"};
+    detail::appendQuoted(bytes, reason);
+    bytes += ",\"session_id\":";
+    detail::appendQuoted(bytes, session);
+    bytes += '}';
+    return bytes;
+}
+
+// 严格校验关联字段，避免旧会话取消当前任务
+bool validTransferCancel(std::string_view bytes, std::u16string_view session)
+{
+    JsonValue json;
+    if (session.empty() || !parseJson(bytes, json) || json.type != JsonType::Object) return false;
+    const auto *id = json.find(u"session_id");
+    const auto *reason = json.find(u"reason");
+    return id != nullptr && id->type == JsonType::String && id->s == session
+        && reason != nullptr && reason->type == JsonType::String;
 }
 
 }  // namespace gy::core
