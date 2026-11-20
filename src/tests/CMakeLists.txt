@@ -9,6 +9,12 @@ target_link_libraries(test_transfer_history PRIVATE gridyard_storage)
 add_test(NAME test_transfer_history COMMAND test_transfer_history)
 set_tests_properties(test_transfer_history PROPERTIES TIMEOUT 60)
 
+# 存储排空被阻塞时的进程退出兜底
+add_executable(test_shutdown_deadline test_shutdown_deadline.cpp)
+target_link_libraries(test_shutdown_deadline PRIVATE gridyard_storage)
+add_test(NAME test_shutdown_deadline COMMAND test_shutdown_deadline)
+set_tests_properties(test_shutdown_deadline PROPERTIES TIMEOUT 15)
+
 # 分片、粘包与数据块头编解码
 add_executable(test_transfer_codec test_transfer_codec.cpp)
 target_link_libraries(test_transfer_codec PRIVATE gridyard_core)
@@ -29,6 +35,17 @@ add_executable(test_transfer_loopback test_transfer_loopback.cpp)
 target_link_libraries(test_transfer_loopback PRIVATE gridyard_core)
 add_test(NAME test_transfer_loopback COMMAND test_transfer_loopback)
 set_tests_properties(test_transfer_loopback PROPERTIES TIMEOUT 120)
+
+# 可控时间下的无进展窗口边界
+add_executable(test_transfer_timeout_policy test_transfer_timeout_policy.cpp)
+target_link_libraries(test_transfer_timeout_policy PRIVATE gridyard_core)
+add_test(NAME test_transfer_timeout_policy COMMAND test_transfer_timeout_policy)
+
+# 真实连接下的无进展超时与等待确认
+add_executable(test_transfer_timeout test_transfer_timeout.cpp)
+target_link_libraries(test_transfer_timeout PRIVATE gridyard_core)
+add_test(NAME test_transfer_timeout COMMAND test_transfer_timeout)
+set_tests_properties(test_transfer_timeout PROPERTIES TIMEOUT 30)
 
 # 双端取消、等待确认和取消后的重发
 add_executable(test_transfer_cancel test_transfer_cancel.cpp)
@@ -122,6 +139,38 @@ add_executable(test_transfer_progress test_transfer_progress.cpp)
 target_include_directories(test_transfer_progress PRIVATE ${CMAKE_SOURCE_DIR}/client)
 target_link_libraries(test_transfer_progress PRIVATE Qt6::Core)
 add_test(NAME test_transfer_progress COMMAND test_transfer_progress)
+
+# 隔离窗口确认返回、在途退出与重启查询
+qt_add_executable(test_close_window test_close_window.cpp)
+set(close_qml_files Main.qml ui/BrandRail.qml ui/ReceiveSidebar.qml ui/WorkspacePanel.qml
+    ui/FileTypeIcon.qml ui/SettingsCard.qml ui/AppSwitch.qml ui/Toast.qml utils/Style.js)
+set(close_qml_sources)
+foreach(file IN LISTS close_qml_files)
+    set(source "${CMAKE_SOURCE_DIR}/client/${file}")
+    set_source_files_properties("${source}" PROPERTIES QT_RESOURCE_ALIAS "${file}")
+    list(APPEND close_qml_sources "${source}")
+endforeach()
+set_source_files_properties("${CMAKE_SOURCE_DIR}/client/utils/Style.js" PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE)
+set(close_icons folder.svg file-archive.svg file-audio.svg file-code.svg file-document.svg
+    file-executable.svg file-generic.svg file-image.svg file-video.svg gridyard.png)
+set(close_icon_sources)
+foreach(file IN LISTS close_icons)
+    set(source "${CMAKE_SOURCE_DIR}/client/icons/${file}")
+    set_source_files_properties("${source}" PROPERTIES QT_RESOURCE_ALIAS "icons/${file}")
+    list(APPEND close_icon_sources "${source}")
+endforeach()
+qt_add_qml_module(test_close_window
+    URI cqnu.gridyard.client
+    VERSION 1.0
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/close_window_module"
+    SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
+    QML_FILES ${close_qml_sources}
+    RESOURCES ${close_icon_sources}
+)
+target_include_directories(test_close_window PRIVATE ${CMAKE_SOURCE_DIR}/client ${CMAKE_SOURCE_DIR}/client/core)
+target_link_libraries(test_close_window PRIVATE gridyard_core Qt6::Quick Qt6::QuickControls2)
+add_test(NAME test_close_window COMMAND test_close_window)
+set_tests_properties(test_close_window PROPERTIES TIMEOUT 120)
 
 # 两个隔离进程经实际控制器接口进行单文件收发
 add_executable(test_controller_transfer

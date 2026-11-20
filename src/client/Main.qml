@@ -33,6 +33,48 @@ ApplicationWindow {
     Material.primary: Style.Color.primary
     Material.accent: Style.Color.primary
 
+    onClosing: function(close) {
+        if (!AppController.beginCloseIfIdle()) {
+            close.accepted = false
+            closeConfirm.open()
+        }
+    }
+
+    Dialog {
+        id: closeConfirm
+        objectName: "closeConfirmDialog"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, parent ? parent.width - 48 : 420)
+        modal: true
+        title: qsTr("关闭 GridYard")
+        background: Rectangle {
+            color: Style.Color.window
+            radius: Style.Radius.md
+            border.color: Style.Color.border
+        }
+        contentItem: Label {
+            objectName: "closeConfirmActiveTransfersText"
+            text: qsTr("有传输任务正在进行，退出将中断它。")
+            wrapMode: Text.Wrap
+            color: Style.Color.warning
+        }
+        footer: DialogButtonBox {
+            Button {
+                objectName: "confirmQuitButton"
+                text: qsTr("退出程序")
+                onClicked: {
+                    AppController.beginClose()
+                    Qt.quit()
+                }
+            }
+            Button {
+                objectName: "cancelQuitButton"
+                text: qsTr("取消")
+                onClicked: closeConfirm.close()
+            }
+        }
+    }
+
     BrandRail {
         id: brandRail
         anchors.left: parent.left

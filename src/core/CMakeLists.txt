@@ -19,6 +19,7 @@ add_library(gridyard_storage STATIC
     storage/sqlite_tx.cpp
     storage/TransferHistory.h
     storage/TransferHistory.cpp
+    storage/ShutdownDeadline.h
 )
 target_compile_features(gridyard_storage PUBLIC cxx_std_23)
 target_include_directories(gridyard_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR})
@@ -35,6 +36,7 @@ add_library(gridyard_core STATIC
     SendSession.cpp
     TransferService.h
     TransferService.cpp
+    TransferTimeout.h
     codec/frame_codec_core.h
     codec/frame_codec_core.cpp
     codec/data_chunk_codec_core.h

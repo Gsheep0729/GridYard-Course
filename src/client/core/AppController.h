@@ -126,6 +126,10 @@ public:
     QString sendError() const;
     // 返回当前是否占用一笔任务
     bool transferBusy() const;
+    // 空闲时关闭准入并允许退出
+    Q_INVOKABLE bool beginCloseIfIdle();
+    // 确认退出时关闭准入
+    Q_INVOKABLE void beginClose();
     // 返回是否等待接收方决定
     bool offerPending() const;
     // 向指定端点发送所选的本地文件
@@ -167,7 +171,7 @@ private:
     // 从业务线程排队通知传输终态
     void postTransferTerminal(const QString &session, const QString &path, quint64 processed,
                               quint64 total, bool saved, bool rejected, bool disconnected = false,
-                              bool cancelled = false);
+                              bool cancelled = false, bool timedOut = false);
     // 只由进程入口与 QML 单例工厂经 singleton() 构造
     explicit AppController(QObject *parent);
 

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -24,7 +25,7 @@ public:
         std::uint64_t size;  // 声明长度
         std::u16string session;  // 会话标识
     };
-    enum class Result { Saved, Rejected, Failed, Disconnected, Cancelled };
+    enum class Result { Saved, Rejected, Failed, Disconnected, Cancelled, TimedOut };
     using OfferCallback = std::function<void(const Offer &)>;
     using ResultCallback = std::function<void(Result, const std::filesystem::path &)>;
     struct Terminal {
@@ -46,7 +47,8 @@ public:
     // 回调在业务线程执行，界面操作须投递，析构须在其他线程完成
     // 创建监听器并配置接收目录与事件通知
     TransferService(std::uint16_t port, std::filesystem::path directory,
-                    OfferCallback offer, ResultCallback result, std::filesystem::path logPath = {});
+                    OfferCallback offer, ResultCallback result, std::filesystem::path logPath = {},
+                    std::chrono::milliseconds idleTimeout = std::chrono::seconds{30});
     // 排空业务线程并清理会话
     ~TransferService();
     TransferService(const TransferService &) = delete;
@@ -55,6 +57,10 @@ public:
     const std::string &error() const;
     // 返回实际监听端口
     std::uint16_t port() const;
+    // 空闲时原子关闭准入，返回是否可以直接退出
+    bool beginCloseIfIdle();
+    // 确认退出后立即关闭准入
+    void beginClose();
     // 异步准备文件并连接对端，忙时返回 false
     bool send(const std::string &address, std::uint16_t port, const std::filesystem::path &file,
               std::u16string session, std::u16string senderId, std::u16string senderName);

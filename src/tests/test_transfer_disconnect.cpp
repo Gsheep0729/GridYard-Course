@@ -14,10 +14,12 @@
 #include "codec/transfer_control_parser.h"
 
 #include <arpa/inet.h>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <sys/socket.h>
@@ -78,6 +80,84 @@ int main()
     int outcome = 0;
     int second = -1;
     {
+        std::mutex gateMutex;
+        std::condition_variable gateChanged;
+        std::function<void()> delayed;
+        std::vector<TransferService::Result> terminals;
+        std::atomic<int> staleOffers{0};
+        std::uint16_t senderPort = 0;
+        {
+            TransferService receiver{0, target, [&](const auto &) { ++staleOffers; }, {}};
+            TransferService sender{0, root, {}, [&](auto result, const auto &) {
+                std::lock_guard lock{gateMutex};
+                terminals.push_back(result);
+                gateChanged.notify_all();
+            }};
+            senderPort = sender.port();
+            sender.setOpenDispatcher([&](std::function<void()> notify) {
+                std::lock_guard lock{gateMutex};
+                delayed = std::move(notify);
+                gateChanged.notify_all();
+            });
+            if (!sender.send("127.0.0.1", receiver.port(), root / "source", u"closing-old", u"device", u"sender")) outcome = 26;
+            {
+                std::unique_lock lock{gateMutex};
+                if (!gateChanged.wait_for(lock, std::chrono::seconds{10}, [&] { return bool(delayed); })) outcome = 27;
+            }
+            sender.cancel(u"closing-old");
+            {
+                std::unique_lock lock{gateMutex};
+                if (!gateChanged.wait_for(lock, std::chrono::seconds{10}, [&] { return !terminals.empty(); })
+                    || terminals.size() != 1 || terminals.front() != TransferService::Result::Cancelled) outcome = 28;
+            }
+            sender.beginClose();
+            std::function<void()> old;
+            {
+                std::lock_guard lock{gateMutex};
+                old = std::move(delayed);
+            }
+            if (old) old();
+            sender.setProgressCallback({});
+            if (sender.send("127.0.0.1", receiver.port(), root / "source", u"closing-new", u"device", u"sender")) outcome = 29;
+            {
+                std::lock_guard lock{gateMutex};
+                if (terminals.size() != 1 || terminals.front() != TransferService::Result::Cancelled) outcome = 30;
+            }
+            if (staleOffers != 0 || !std::filesystem::is_empty(target)) outcome = 31;
+        }
+        TransferService rebound{senderPort, root, {}, {}};
+        if (!rebound.error().empty()) outcome = 32;
+    }
+    {
+        std::atomic<int> closedOffers{0};
+        TransferService idle{0, target, [&](const auto &) { ++closedOffers; }, {}};
+        if (!idle.error().empty() || !idle.beginCloseIfIdle()
+            || idle.send("127.0.0.1", 1, root / "source", u"after-close", u"device", u"sender")) outcome = 22;
+        const int peer = connectLocal(idle.port());
+        if (peer < 0) outcome = 23;
+        else {
+            SendSession session{root / "source", u"inbound-after-close", u"device", u"sender"};
+            const auto &request = session.request();
+            const auto frame = gy::core::FrameCodecCore::build(0x0101,
+                reinterpret_cast<const std::uint8_t *>(request.data()), request.size());
+            bool rejected = false;
+            gy::core::FrameCodecCore codec{[&](std::uint32_t type, std::vector<std::uint8_t> payload) {
+                const std::string response{payload.begin(), payload.end()};
+                rejected = type == 0x0102 && !gy::core::parseTransferRspInbound(response).accepted
+                    && response.find("inbound-after-close") != std::string::npos;
+            }, [&](const std::string &) { outcome = 24; }};
+            if (!writeAll(peer, frame)) outcome = 24;
+            char response[4096];
+            ssize_t count = 0;
+            while ((count = ::recv(peer, response, sizeof(response), 0)) > 0)
+                codec.feed(reinterpret_cast<const std::uint8_t *>(response), static_cast<std::size_t>(count));
+            if (count != 0 || !rejected) outcome = 24;
+            ::close(peer);
+        }
+        // 同步调用等待前面的入站事件处理完毕
+        if (idle.decide(true) || closedOffers != 0 || !std::filesystem::is_empty(target)) outcome = 25;
+    }
+    {
         TransferService receiver{0, target, [&](const auto &) {
             std::lock_guard lock{mutex};
             ++offers;
@@ -112,6 +192,7 @@ int main()
                     return -1;
                 }
             }
+            if (receiver.beginCloseIfIdle()) { ::close(fd); return -1; }
             if (!receiver.decide(true)) { ::close(fd); return -1; }
             char response[4096];
             if (::recv(fd, response, sizeof(response), 0) <= 0) { ::close(fd); return -1; }

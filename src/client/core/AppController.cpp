@@ -32,6 +32,7 @@
 #include "TransferService.h"
 #include "storage/InstanceConfig.h"
 #include "storage/ReceiveDirectory.h"
+#include "storage/ShutdownDeadline.h"
 #include "storage/TransferHistory.h"
 
 namespace {
@@ -98,6 +99,7 @@ AppController::AppController(QObject *parent)
             : terminal.result == TransferService::Result::Cancelled ? "cancelled" : "failed";
         if (terminal.result == TransferService::Result::Failed) record.reason = "传输失败";
         else if (terminal.result == TransferService::Result::Disconnected) record.reason = "连接中断";
+        else if (terminal.result == TransferService::Result::TimedOut) record.reason = "传输超时";
         _history->write(std::move(record));
         postTransferTerminal(QString::fromStdU16String(terminal.session),
                              QString::fromStdString(terminal.savedPath.string()),
@@ -105,7 +107,8 @@ AppController::AppController(QObject *parent)
                              terminal.result == TransferService::Result::Saved,
                              terminal.result == TransferService::Result::Rejected,
                              terminal.result == TransferService::Result::Disconnected,
-                             terminal.result == TransferService::Result::Cancelled);
+                             terminal.result == TransferService::Result::Cancelled,
+                             terminal.result == TransferService::Result::TimedOut);
     });
     _receiveDesk->refresh();
     ec.clear();
@@ -126,9 +129,10 @@ void AppController::postTransferProgress(const QString &session, quint64 process
 
 // 将业务终态排队到界面线程，历史写入独立处理
 void AppController::postTransferTerminal(const QString &session, const QString &path, quint64 processed,
-                                         quint64 total, bool saved, bool rejected, bool disconnected, bool cancelled)
+                                         quint64 total, bool saved, bool rejected, bool disconnected, bool cancelled,
+                                         bool timedOut)
 {
-    QMetaObject::invokeMethod(this, [this, session, path, processed, total, saved, rejected, disconnected, cancelled] {
+    QMetaObject::invokeMethod(this, [this, session, path, processed, total, saved, rejected, disconnected, cancelled, timedOut] {
         if (!_progress.finish(session, processed, total, saved)) return;
         _transferBusy = false;
         _offerPending = false;
@@ -137,6 +141,7 @@ void AppController::postTransferTerminal(const QString &session, const QString &
         else if (rejected) _transferState = tr("已拒绝");
         else if (disconnected) _transferState = tr("连接中断");
         else if (cancelled) _transferState = tr("已取消");
+        else if (timedOut) _transferState = tr("传输超时");
         else _transferState = tr("传输失败");
         emit transferChanged();
     }, Qt::QueuedConnection);
@@ -146,7 +151,10 @@ void AppController::postTransferTerminal(const QString &session, const QString &
 AppController::~AppController()
 {
     _transfer.reset();
-    _history.reset();
+    {
+        ShutdownDeadline deadline;
+        _history.reset();
+    }
     std::ofstream log{_config->logPath(), std::ios::app};
     log << "网络已停止\n";
 }
@@ -369,6 +377,10 @@ double AppController::transferRatio() const { return _progress.ratio(); }
 QString AppController::sendError() const { return _sendError; }
 // 返回任务占用状态
 bool AppController::transferBusy() const { return _transferBusy; }
+// 空闲时同时关闭准入，避免新任务与关窗交错
+bool AppController::beginCloseIfIdle() { return _transfer->beginCloseIfIdle(); }
+// 确认退出后禁止新任务
+void AppController::beginClose() { _transfer->beginClose(); }
 // 返回接收确认状态
 bool AppController::offerPending() const { return _offerPending; }
 

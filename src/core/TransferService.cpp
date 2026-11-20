@@ -10,6 +10,7 @@
 
 #include "TransferService.h"
 
+#include "TransferTimeout.h"
 #include "ReceiveSession.h"
 #include "SendSession.h"
 #include "TcpListener.h"
@@ -20,8 +21,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <optional>
 #include <future>
 #include <map>
 #include <mutex>
@@ -61,12 +64,15 @@ struct TransferService::Impl {
     std::vector<std::uint8_t> pending;  // 等待写队列空位的数据帧
     std::uint64_t pendingBytes{0};  // 待入队的数据字节数
     PeerId active{0};  // 当前任务的连接
-    bool busy{false};  // 准备、连接及传输期间均占用
+    std::atomic_bool busy{false};  // 准备、连接及传输期间均占用
+    std::mutex admissionMutex;  // 关窗和新任务准入共用的闸门
     bool cancelling{false};  // 等待取消确认或保存回执
+    using Clock = std::chrono::steady_clock;
+    std::chrono::milliseconds idleTimeout;  // 无进展的最长等待时间
+    std::optional<Clock::time_point> deadline;  // 业务线程持有的无进展时限
     std::mutex queueMutex;  // 保护业务任务队列
     std::condition_variable queueReady;  // 唤醒业务线程
-    std::deque<std::function<void()>> queue;  // 按到达顺序处理的任务
-    std::set<PeerId> pendingWrites;  // 合并尚未处理的写出通知
+    std::deque<std::pair<Clock::time_point, std::function<void()>>> queue;  // 按到达时间处理的任务
     bool queueStopped{false};  // 禁止继续投递
     std::atomic_bool stopping{false};  // 停机期间禁止建立新连接
     std::thread worker;  // 会话和文件处理线程
@@ -79,12 +85,19 @@ struct TransferService::Impl {
             std::function<void()> task;
             {
                 std::unique_lock lock{queueMutex};
-                queueReady.wait(lock, [this] { return queueStopped || !queue.empty(); });
+                if (deadline) {
+                    queueReady.wait_until(lock, *deadline, [this] { return queueStopped || !queue.empty(); });
+                } else {
+                    queueReady.wait(lock, [this] { return queueStopped || !queue.empty(); });
+                }
                 if (queue.empty() && queueStopped) return;
-                task = std::move(queue.front());
-                queue.pop_front();
+                if (!queue.empty() && (!deadline || queue.front().first < *deadline)) {
+                    task = std::move(queue.front().second);
+                    queue.pop_front();
+                }
             }
-            task();
+            if (task) task();
+            else if (deadline && Clock::now() >= *deadline) expire();
         }
     }
 
@@ -94,7 +107,7 @@ struct TransferService::Impl {
         {
             std::lock_guard lock{queueMutex};
             if (queueStopped) return;
-            queue.push_back(std::move(task));
+            queue.emplace_back(Clock::now(), std::move(task));
         }
         queueReady.notify_one();
     }
@@ -121,9 +134,9 @@ struct TransferService::Impl {
 
     // 建立网络线程到业务线程的事件投递
     Impl(std::uint16_t port, std::filesystem::path path, OfferCallback onOffer, ResultCallback onResult,
-         std::filesystem::path logPath)
+         std::filesystem::path logPath, std::chrono::milliseconds timeout)
         : directory{std::move(path)}, offer{std::move(onOffer)}, result{std::move(onResult)},
-          listener{port, std::move(logPath)}
+          idleTimeout{timeout}, listener{port, std::move(logPath)}
     {
         worker = std::thread([this] { run(); });
         listener.setCallbacks(
@@ -131,27 +144,43 @@ struct TransferService::Impl {
                 post([this, id, outgoing] { opened(id, outgoing); });
             },
             [this](PeerId id, std::vector<std::uint8_t> bytes) {
+                const auto at = Clock::now();
                 listener.setReadPaused(id, true);
-                post([this, id, bytes = std::move(bytes)] {
+                post([this, id, at, bytes = std::move(bytes)] {
+                    if (!bytes.empty()) activity(id, at);
                     read(id, bytes);
                     listener.setReadPaused(id, false);
                 });
             },
             [this](PeerId id) { post([this, id] { closed(id); }); },
             [this](PeerId id) {
-                {
-                    std::lock_guard lock{queueMutex};
-                    if (queueStopped || !pendingWrites.insert(id).second) return;
-                    queue.push_back([this, id] {
-                        {
-                            std::lock_guard lock{queueMutex};
-                            pendingWrites.erase(id);
-                        }
-                        if (id == active) pump();
-                    });
-                }
-                queueReady.notify_one();
+                const auto at = Clock::now();
+                post([this, id, at] {
+                    activity(id, at);
+                    if (id == active) pump();
+                });
             });
+    }
+
+    // 活跃传输或取消等待开始时建立无进展窗口
+    void startDeadline()
+    {
+        deadline = TransferTimeout::begin(Clock::now(), idleTimeout);
+    }
+
+    // 只接受当前连接在窗口内发生的真实网络进展
+    void activity(PeerId id, Clock::time_point at)
+    {
+        if (id != active || !busy || !deadline) return;
+        if (TransferTimeout::advance(deadline, idleTimeout, at) == TransferTimeout::Activity::Expired) expire();
+    }
+
+    // 中止滞留连接并发布唯一超时终态
+    void expire()
+    {
+        if (!busy || !deadline) return;
+        listener.closePeer(active);
+        finish(Result::TimedOut, {});
     }
 
     // 将完整载荷封装为协议帧并放入有界队列
@@ -229,13 +258,20 @@ struct TransferService::Impl {
                 listener.closePeer(id);
                 return;
             }
-            if (busy) {
+            bool admitted = false;
+            {
+                std::lock_guard lock{admissionMutex};
+                if (!stopping.load() && !busy) {
+                    busy = true;
+                    admitted = true;
+                }
+            }
+            if (!admitted) {
                 write(id, responseType, candidate->unavailable());
                 closing.insert(id);
                 listener.finishPeer(id);
                 return;
             }
-            busy = true;
             active = id;
             receiving = std::move(candidate);
             terminal = {};
@@ -267,7 +303,10 @@ struct TransferService::Impl {
             return;
         } else if (sending && type == responseType && sending->state() == SendSession::State::WaitingResponse) {
             sending->response(text);
-            if (sending->state() == SendSession::State::Sending) pump();
+            if (sending->state() == SendSession::State::Sending) {
+                startDeadline();
+                pump();
+            }
             else if (sending->state() == SendSession::State::Rejected) finish(Result::Rejected, {});
             else finish(Result::Failed, {});
         } else if (sending && type == receiptType && sending->state() == SendSession::State::WaitingReceipt) {
@@ -325,6 +364,7 @@ struct TransferService::Impl {
         active = 0;
         busy = false;
         cancelling = false;
+        deadline.reset();
         pending.clear();
         pendingBytes = 0;
         sending.reset();
@@ -367,8 +407,10 @@ struct TransferService::Impl {
 
 // 构造时装配网络与接收目录
 TransferService::TransferService(std::uint16_t port, std::filesystem::path directory,
-                                 OfferCallback offer, ResultCallback result, std::filesystem::path logPath)
-    : _impl{std::make_unique<Impl>(port, std::move(directory), std::move(offer), std::move(result), std::move(logPath))}
+                                 OfferCallback offer, ResultCallback result, std::filesystem::path logPath,
+                                 std::chrono::milliseconds idleTimeout)
+    : _impl{std::make_unique<Impl>(port, std::move(directory), std::move(offer), std::move(result),
+                                   std::move(logPath), idleTimeout)}
 {
 }
 
@@ -401,12 +443,30 @@ const std::string &TransferService::error() const { return _impl->listener.error
 // 返回实际监听端口
 std::uint16_t TransferService::port() const { return _impl->listener.port(); }
 
+// 空闲时原子关闭准入，避免关窗和请求交错
+bool TransferService::beginCloseIfIdle()
+{
+    std::lock_guard lock{_impl->admissionMutex};
+    if (_impl->stopping.load()) return true;
+    if (_impl->busy.load()) return false;
+    _impl->stopping.store(true);
+    return true;
+}
+
+// 确认退出时阻止后续任务进入
+void TransferService::beginClose()
+{
+    std::lock_guard lock{_impl->admissionMutex};
+    _impl->stopping.store(true);
+}
+
 // 先占用单笔任务，再在业务线程计算摘要并连接
 bool TransferService::send(const std::string &address, std::uint16_t port, const std::filesystem::path &file,
                            std::u16string session, std::u16string senderId, std::u16string senderName)
 {
     bool admitted = false;
     _impl->call([impl = _impl.get(), &admitted, &session, &file, &address] {
+        std::lock_guard lock{impl->admissionMutex};
         if (!impl->stopping.load() && !impl->busy && impl->listener.error().empty()) {
             impl->busy = true;
             impl->terminal = {};
@@ -507,6 +567,7 @@ bool TransferService::decide(bool accept)
         if (!impl->write(impl->active, responseType, response)) impl->finish(Result::Failed, {});
         else if (impl->receiving->state() == ReceiveSession::State::Rejected) impl->finish(Result::Rejected, {});
         else if (impl->receiving->state() == ReceiveSession::State::Failed) impl->finish(Result::Failed, {});
+        else if (impl->receiving->state() == ReceiveSession::State::Receiving) impl->startDeadline();
     });
     return applied;
 }
@@ -531,6 +592,7 @@ void TransferService::cancel(std::u16string session)
             return;
         }
         impl->cancelling = true;
+        impl->startDeadline();
         impl->pending.clear();
         impl->pendingBytes = 0;
     });

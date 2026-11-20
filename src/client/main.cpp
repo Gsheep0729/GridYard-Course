@@ -74,7 +74,7 @@ int main(int argc, char *argv[])
 {
     // 这两行同时是版本声明的读取位置，与工程、README、打包脚本四处对齐
     QCoreApplication::setApplicationName("GridYard");
-    QCoreApplication::setApplicationVersion("0.3.1");
+    QCoreApplication::setApplicationVersion("0.3.2");
 
     // 参数必须先于 QGuiApplication 构造处理：没有显示服务时也要输出版本并退出 0
     bool showVersion = false;
