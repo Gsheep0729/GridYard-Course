@@ -28,7 +28,9 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <new>
 #include <set>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -46,11 +48,25 @@ struct TransferService::Impl {
     std::filesystem::path directory;  // 下一次接收使用的目录
     OfferCallback offer;  // 接收请求通知
     ResultCallback result;  // 单笔终态通知
-    TerminalCallback terminalCallback;  // 终态持久化通知
+    TerminalCallback terminalCallback;  // 即时终态通知
+    HistoryCallback historyCallback;  // 大小确定后的历史通知
     ProgressCallback progressCallback;  // 字节进度通知
     ReceiptSender receiptSender;  // 回执发送策略
     OpenDispatcher openDispatcher;  // 连接打开通知派发策略
     Terminal terminal;  // 当前会话的历史元数据
+    struct HistoryItem {
+        Terminal terminal;  // 原任务终态
+        bool ready{false};  // 元数据是否已确定
+        bool sizeKnown{false};  // 是否取得真实大小
+    };
+    struct SizeState {
+        bool started{false};  // 是否已有文件线程负责取大小
+        bool resolved{false};  // 取值是否已经返回
+        std::optional<std::uint64_t> size;  // 无值表示无法取得大小
+        std::shared_ptr<HistoryItem> pending;  // 等待大小的原会话终态
+    };
+    std::map<std::u16string, std::deque<std::shared_ptr<HistoryItem>>> histories;  // 同会话按终态顺序写入
+    std::shared_ptr<SizeState> sizeState;  // 当前发送的大小状态
     struct Peer {
         std::unique_ptr<gy::core::FrameCodecCore> codec;  // 流式帧解码器
         std::array<std::uint8_t, 8> header{};  // 等待校验的帧头
@@ -60,7 +76,15 @@ struct TransferService::Impl {
     std::map<PeerId, Peer> peers;  // 各连接的帧边界及解码器
     std::set<PeerId> closing;  // 已结束且等待关闭的连接
     std::shared_ptr<SendSession> sending;  // 当前发送会话
-    std::unique_ptr<ReceiveSession> receiving;  // 当前接收会话
+    std::shared_ptr<ReceiveSession> receiving;  // 当前接收会话
+    std::uint64_t generation{0};  // 每次准入使用不同代次
+    bool preparingReceive{false};  // 接收文件正在创建
+    std::shared_ptr<std::atomic_bool> cancelPreparation;  // 当前摘要准备的取消标记
+    struct FileTask {
+        std::thread thread;  // 文件任务线程
+        std::shared_ptr<std::atomic_bool> finished;  // 线程已完成文件任务
+    };
+    std::vector<FileTask> fileTasks;  // 尚未汇合的文件任务
     std::vector<std::uint8_t> pending;  // 等待写队列空位的数据帧
     std::uint64_t pendingBytes{0};  // 待入队的数据字节数
     PeerId active{0};  // 当前任务的连接
@@ -73,6 +97,13 @@ struct TransferService::Impl {
     std::mutex queueMutex;  // 保护业务任务队列
     std::condition_variable queueReady;  // 唤醒业务线程
     std::deque<std::pair<Clock::time_point, std::function<void()>>> queue;  // 按到达时间处理的任务
+    struct FileFailure {
+        std::function<void()> task;  // 预先准备的失败通知
+        std::shared_ptr<FileFailure> next;  // 无分配移交的后继
+        Clock::time_point at;  // 通知进入队列的时间
+    };
+    std::shared_ptr<FileFailure> failureHead;  // 文件任务失败队列首项
+    FileFailure *failureTail{nullptr};  // 文件任务失败队列末项
     bool queueStopped{false};  // 禁止继续投递
     std::atomic_bool stopping{false};  // 停机期间禁止建立新连接
     std::thread worker;  // 会话和文件处理线程
@@ -86,12 +117,18 @@ struct TransferService::Impl {
             {
                 std::unique_lock lock{queueMutex};
                 if (deadline) {
-                    queueReady.wait_until(lock, *deadline, [this] { return queueStopped || !queue.empty(); });
+                    queueReady.wait_until(lock, *deadline, [this] { return queueStopped || !queue.empty() || failureHead; });
                 } else {
-                    queueReady.wait(lock, [this] { return queueStopped || !queue.empty(); });
+                    queueReady.wait(lock, [this] { return queueStopped || !queue.empty() || failureHead; });
                 }
-                if (queue.empty() && queueStopped) return;
-                if (!queue.empty() && (!deadline || queue.front().first < *deadline)) {
+                if (queue.empty() && !failureHead && queueStopped) return;
+                if (failureHead && (queue.empty() || failureHead->at < queue.front().first)
+                    && (!deadline || failureHead->at < *deadline)) {
+                    auto failure = std::move(failureHead);
+                    failureHead = std::move(failure->next);
+                    if (!failureHead) failureTail = nullptr;
+                    task = std::move(failure->task);
+                } else if (!queue.empty() && (!deadline || queue.front().first < *deadline)) {
                     task = std::move(queue.front().second);
                     queue.pop_front();
                 }
@@ -130,6 +167,82 @@ struct TransferService::Impl {
             }
         });
         done.get();
+    }
+
+    // 回收已结束的文件任务后启动新任务
+    bool startFileTask(std::function<void()> task, std::function<void()> onFailure)
+    {
+        for (auto it = fileTasks.begin(); it != fileTasks.end();) {
+            if (it->finished->load()) {
+                it->thread.join();
+                it = fileTasks.erase(it);
+            } else ++it;
+        }
+        try {
+            auto finished = std::make_shared<std::atomic_bool>(false);
+            auto failure = std::make_shared<FileFailure>();
+            failure->task = std::move(onFailure);
+            fileTasks.emplace_back();
+            auto &entry = fileTasks.back();
+            entry.finished = finished;
+            try {
+                entry.thread = std::thread([this, task = std::move(task), failure = std::move(failure), finished] {
+                    try {
+                        task();
+                    } catch (...) {
+                        {
+                            std::lock_guard lock{queueMutex};
+                            failure->at = Clock::now();
+                            if (failureTail) failureTail->next = failure;
+                            else failureHead = failure;
+                            failureTail = failure.get();
+                        }
+                        queueReady.notify_one();
+                    }
+                    finished->store(true);
+                });
+            } catch (...) {
+                fileTasks.pop_back();
+                throw;
+            }
+            return true;
+        } catch (const std::system_error &) {
+            return false;
+        } catch (const std::bad_alloc &) {
+            return false;
+        }
+    }
+
+    // 同一会话按终态发生顺序通知历史，不阻塞其他会话
+    void flushHistory(std::u16string session)
+    {
+        for (;;) {
+            const auto it = histories.find(session);
+            if (it == histories.end() || it->second.empty() || !it->second.front()->ready) return;
+            auto item = std::move(it->second.front());
+            it->second.pop_front();
+            if (it->second.empty()) histories.erase(it);
+            if (historyCallback) historyCallback(item->terminal, item->sizeKnown);
+        }
+    }
+
+    // 将大小结果交还原任务，必要时完成其延迟历史通知
+    void completeSize(const std::shared_ptr<SizeState> &state, std::optional<std::uint64_t> size)
+    {
+        if (state->resolved) return;
+        state->resolved = true;
+        state->size = size;
+        if (sizeState == state && busy && terminal.outgoing && size) {
+            terminal.size = *size;
+            if (progressCallback) progressCallback(terminal.session, 0, *size);
+        }
+        if (state->pending) {
+            auto item = std::move(state->pending);
+            item->ready = true;
+            item->sizeKnown = size.has_value();
+            if (size) item->terminal.size = *size;
+            flushHistory(item->terminal.session);
+        }
     }
 
     // 建立网络线程到业务线程的事件投递
@@ -250,9 +363,10 @@ struct TransferService::Impl {
     // 处理请求、响应、数据与回执四类帧
     void frame(PeerId id, std::uint32_t type, std::vector<std::uint8_t> payload)
     {
+        if (stopping.load() && id == active) return;
         const std::string_view text{payload.empty() ? "" : reinterpret_cast<const char *>(payload.data()), payload.size()};
         if (type == requestType && id != active) {
-            auto candidate = std::make_unique<ReceiveSession>(text, directory);
+            auto candidate = std::make_shared<ReceiveSession>(text, directory);
             if (candidate->state() != ReceiveSession::State::Waiting) {
                 closing.insert(id);
                 listener.closePeer(id);
@@ -272,6 +386,7 @@ struct TransferService::Impl {
                 listener.finishPeer(id);
                 return;
             }
+            ++generation;
             active = id;
             receiving = std::move(candidate);
             terminal = {};
@@ -279,7 +394,7 @@ struct TransferService::Impl {
             terminal.name = receiving->name();
             terminal.peer = receiving->sender();
             terminal.size = receiving->size();
-            const Offer value{receiving->sender(), receiving->name(), receiving->size(), receiving->session()};
+            const Offer value{receiving->sender(), receiving->name(), receiving->size(), receiving->session(), generation};
             auto callback = offer;
             if (callback) callback(value);
             return;
@@ -332,7 +447,7 @@ struct TransferService::Impl {
     // 队列有空间时继续发送，取出的帧在未入队时保留
     void pump()
     {
-        while (sending && active != 0 && !cancelling) {
+        while (sending && active != 0 && !cancelling && !stopping.load()) {
             if (pending.empty()) {
                 if (sending->state() != SendSession::State::Sending) return;
                 auto chunk = sending->nextChunk();
@@ -364,15 +479,51 @@ struct TransferService::Impl {
         active = 0;
         busy = false;
         cancelling = false;
+        preparingReceive = false;
+        if (cancelPreparation) cancelPreparation->store(true);
+        cancelPreparation.reset();
         deadline.reset();
         pending.clear();
         pendingBytes = 0;
         sending.reset();
         receiving.reset();
-        terminal.result = state;
-        terminal.savedPath = path;
-        if (!terminal.session.empty() && terminalCallback) terminalCallback(terminal);
+        auto completed = std::move(terminal);
+        auto size = std::move(sizeState);
         terminal = {};
+        completed.result = state;
+        completed.completedAt = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        completed.savedPath = path;
+        if (!completed.session.empty() && terminalCallback) terminalCallback(completed);
+        if (!completed.session.empty() && historyCallback) {
+            auto item = std::make_shared<HistoryItem>();
+            item->terminal = completed;
+            histories[completed.session].push_back(item);
+            if (!completed.outgoing || !size) {
+                item->ready = true;
+                item->sizeKnown = true;
+            } else if (size->resolved) {
+                item->ready = true;
+                item->sizeKnown = size->size.has_value();
+                if (size->size) item->terminal.size = *size->size;
+            } else {
+                size->pending = item;
+                if (!size->started) {
+                    size->started = true;
+                    const auto source = completed.source;
+                    auto measured = std::make_shared<std::optional<std::uint64_t>>();
+                    if (!startFileTask([this, size, source, measured] {
+                        std::error_code ec;
+                        const auto value = std::filesystem::file_size(source, ec);
+                        if (!ec) *measured = value;
+                        post([this, size, value, ec] {
+                            completeSize(size, ec ? std::nullopt : std::optional<std::uint64_t>{value});
+                        });
+                    }, [this, size, measured] { completeSize(size, *measured); })) completeSize(size, std::nullopt);
+                }
+            }
+            flushHistory(completed.session);
+        }
         if (id != 0) {
             closing.insert(id);
             listener.finishPeer(id);
@@ -419,7 +570,8 @@ TransferService::~TransferService()
 {
     _impl->stopping.store(true);
     _impl->listener.stopConnections();
-    _impl->call([impl = _impl.get()] {
+    std::vector<Impl::FileTask> fileTasks;
+    _impl->call([impl = _impl.get(), &fileTasks] {
         impl->offer = {};
         impl->result = {};
         if (impl->sending) impl->sending->disconnected();
@@ -429,7 +581,10 @@ TransferService::~TransferService()
         impl->sending.reset();
         impl->receiving.reset();
         impl->peers.clear();
+        fileTasks = std::move(impl->fileTasks);
     });
+    for (auto &task : fileTasks) task.thread.join();
+    _impl->call([impl = _impl.get()] { impl->historyCallback = {}; });
     {
         std::lock_guard lock{_impl->queueMutex};
         _impl->queueStopped = true;
@@ -465,54 +620,82 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
                            std::u16string session, std::u16string senderId, std::u16string senderName)
 {
     bool admitted = false;
-    _impl->call([impl = _impl.get(), &admitted, &session, &file, &address] {
+    std::uint64_t generation = 0;
+    _impl->call([impl = _impl.get(), &admitted, &generation, &session, &file, &address] {
         std::lock_guard lock{impl->admissionMutex};
         if (!impl->stopping.load() && !impl->busy && impl->listener.error().empty()) {
             impl->busy = true;
+            generation = ++impl->generation;
             impl->terminal = {};
             impl->terminal.session = session;
             impl->terminal.source = file;
             impl->terminal.peer.assign(address.begin(), address.end());
             impl->terminal.outgoing = true;
+            impl->sizeState = std::make_shared<Impl::SizeState>();
             admitted = true;
         }
     });
     if (!admitted) return false;
-    _impl->post([impl = _impl.get(), address, port, file, session = std::move(session),
+    _impl->post([impl = _impl.get(), address, port, file, generation, session = std::move(session),
                  senderId = std::move(senderId), senderName = std::move(senderName)] {
-        if (impl->stopping.load()) return;
-        std::error_code ec;
-        const auto size = std::filesystem::file_size(file, ec);
-        if (!ec) impl->terminal.size = size;
-        if (impl->progressCallback) impl->progressCallback(session, 0, impl->terminal.size);
-        auto prepared = std::make_shared<SendSession>(file, session, senderId, senderName);
-        if (impl->stopping.load()) return;
-        if (prepared->state() == SendSession::State::Failed) {
-            impl->finish(Result::Failed, {});
-            return;
-        }
-        impl->terminal.size = prepared->size();
-        if (impl->progressCallback) impl->progressCallback(session, 0, impl->terminal.size);
-        impl->sending = std::move(prepared);
-        impl->listener.connectToHost(address, port, [impl, session](const std::string &error) {
-            if (!error.empty()) {
-                impl->post([impl, session] {
-                    if (impl->busy && impl->terminal.session == session) impl->finish(Result::Failed, {});
-                });
-            }
-        }, true, [impl, session, dispatcher = impl->openDispatcher](Impl::PeerId id, const std::string &, bool) {
-            auto notify = [impl, id, session] {
-                impl->post([impl, id, session] {
-                    if (!impl->busy || impl->terminal.session != session || !impl->terminal.outgoing) {
-                        impl->listener.closePeer(id);
-                        return;
+        if (impl->stopping.load() || !impl->busy || impl->generation != generation
+            || impl->terminal.session != session || !impl->terminal.outgoing) return;
+        auto cancelled = std::make_shared<std::atomic_bool>(false);
+        impl->cancelPreparation = cancelled;
+        auto sizeState = impl->sizeState;
+        sizeState->started = true;
+        auto measured = std::make_shared<std::optional<std::uint64_t>>();
+        if (!impl->startFileTask([impl, address, port, file, session, senderId, senderName, generation, cancelled, sizeState, measured] {
+            std::error_code ec;
+            const auto size = std::filesystem::file_size(file, ec);
+            if (!ec) *measured = size;
+            impl->post([impl, sizeState, size, ec] {
+                impl->completeSize(sizeState, ec ? std::nullopt : std::optional<std::uint64_t>{size});
+            });
+            auto prepared = std::make_shared<SendSession>(file, session, senderId, senderName, cancelled.get());
+            impl->post([impl, address, port, session, generation, prepared = std::move(prepared)] {
+                if (impl->stopping.load() || !impl->busy || impl->generation != generation
+                    || impl->terminal.session != session || !impl->terminal.outgoing) return;
+                impl->cancelPreparation.reset();
+                if (prepared->state() == SendSession::State::Failed) {
+                    impl->finish(Result::Failed, {});
+                    return;
+                }
+                impl->terminal.size = prepared->size();
+                impl->sizeState->resolved = true;
+                impl->sizeState->size = prepared->size();
+                if (impl->progressCallback) impl->progressCallback(session, 0, impl->terminal.size);
+                impl->sending = std::move(prepared);
+                impl->listener.connectToHost(address, port, [impl, session, generation](const std::string &error) {
+                    if (!error.empty()) {
+                        impl->post([impl, session, generation] {
+                            if (impl->busy && impl->generation == generation && impl->terminal.session == session)
+                                impl->finish(Result::Failed, {});
+                        });
                     }
-                    impl->opened(id, true);
+                }, true, [impl, session, generation, dispatcher = impl->openDispatcher](Impl::PeerId id, const std::string &, bool) {
+                    auto notify = [impl, id, session, generation] {
+                        impl->post([impl, id, session, generation] {
+                            if (impl->stopping.load() || !impl->busy || impl->generation != generation
+                                || impl->terminal.session != session || !impl->terminal.outgoing) {
+                                impl->listener.closePeer(id);
+                                return;
+                            }
+                            impl->opened(id, true);
+                        });
+                    };
+                    if (dispatcher) dispatcher(std::move(notify));
+                    else notify();
                 });
-            };
-            if (dispatcher) dispatcher(std::move(notify));
-            else notify();
-        });
+            });
+        }, [impl, sizeState, measured, generation] {
+            impl->completeSize(sizeState, *measured);
+            if (impl->busy && impl->generation == generation && impl->terminal.outgoing)
+                impl->finish(Result::Failed, {});
+        })) {
+            sizeState->started = false;
+            impl->finish(Result::Failed, {});
+        }
     });
     return true;
 }
@@ -522,6 +705,14 @@ void TransferService::setTerminalCallback(TerminalCallback callback)
 {
     _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
         impl->terminalCallback = std::move(callback);
+    });
+}
+
+// 在业务线程更新历史通知入口
+void TransferService::setHistoryCallback(HistoryCallback callback)
+{
+    _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
+        impl->historyCallback = std::move(callback);
     });
 }
 
@@ -556,18 +747,57 @@ void TransferService::connectToHost(const std::string &address, std::uint16_t po
     _impl->listener.connectToHost(address, port, std::move(callback), false);
 }
 
+// 排队的接收通知只展示仍在等待确认的原任务
+bool TransferService::currentOffer(std::uint64_t generation)
+{
+    bool current = false;
+    _impl->call([impl = _impl.get(), generation, &current] {
+        current = !impl->stopping.load() && impl->busy && impl->generation == generation
+            && impl->receiving && !impl->preparingReceive && !impl->cancelling
+            && impl->receiving->state() == ReceiveSession::State::Waiting;
+    });
+    return current;
+}
+
 // 将用户决定投递到会话所属线程
 bool TransferService::decide(bool accept)
 {
     bool applied = false;
     _impl->call([impl = _impl.get(), accept, &applied] {
-        if (!impl->receiving || impl->receiving->state() != ReceiveSession::State::Waiting) return;
+        if (impl->stopping.load() || !impl->receiving || impl->preparingReceive
+            || impl->receiving->state() != ReceiveSession::State::Waiting) return;
         applied = true;
-        const auto response = impl->receiving->decide(accept);
-        if (!impl->write(impl->active, responseType, response)) impl->finish(Result::Failed, {});
-        else if (impl->receiving->state() == ReceiveSession::State::Rejected) impl->finish(Result::Rejected, {});
-        else if (impl->receiving->state() == ReceiveSession::State::Failed) impl->finish(Result::Failed, {});
-        else if (impl->receiving->state() == ReceiveSession::State::Receiving) impl->startDeadline();
+        if (!accept) {
+            const auto response = impl->receiving->decide(false);
+            if (!impl->write(impl->active, responseType, response)) impl->finish(Result::Failed, {});
+            else impl->finish(Result::Rejected, {});
+            return;
+        }
+        impl->preparingReceive = true;
+        const auto generation = impl->generation;
+        const auto id = impl->active;
+        auto receiver = impl->receiving;
+        if (!impl->startFileTask([impl, receiver, generation, id] {
+            auto file = receiver->prepareFile();
+            impl->post([impl, receiver, generation, id, file = std::move(file)] {
+                if (impl->stopping.load() || !impl->busy || impl->generation != generation
+                    || impl->active != id || impl->receiving != receiver || !impl->preparingReceive
+                    || impl->cancelling) return;
+                impl->preparingReceive = false;
+                const auto response = receiver->decidePrepared(file);
+                if (!impl->write(id, responseType, response)) impl->finish(Result::Failed, {});
+                else if (receiver->state() == ReceiveSession::State::Failed) impl->finish(Result::Failed, {});
+                else if (receiver->state() == ReceiveSession::State::Receiving) impl->startDeadline();
+            });
+        }, [impl, receiver, generation, id] {
+            if (impl->busy && impl->generation == generation && impl->active == id
+                && impl->receiving == receiver && impl->preparingReceive)
+                impl->finish(Result::Failed, {});
+        })) {
+            const auto response = receiver->decidePrepared({});
+            impl->write(id, responseType, response);
+            impl->finish(Result::Failed, {});
+        }
     });
     return applied;
 }
@@ -577,7 +807,7 @@ void TransferService::cancel(std::u16string session)
 {
     _impl->post([impl = _impl.get(), session = std::move(session)] {
         if (!impl->busy || impl->terminal.session != session || impl->cancelling) return;
-        if (impl->receiving && impl->receiving->state() == ReceiveSession::State::Waiting) {
+        if (impl->receiving && !impl->preparingReceive && impl->receiving->state() == ReceiveSession::State::Waiting) {
             const auto response = impl->receiving->decide(false);
             impl->finish(impl->write(impl->active, responseType, response) ? Result::Rejected : Result::Failed, {});
             return;

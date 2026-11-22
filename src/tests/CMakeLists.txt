@@ -59,6 +59,22 @@ target_link_libraries(test_cancel_stale_connection PRIVATE gridyard_core)
 add_test(NAME test_cancel_stale_connection COMMAND test_cancel_stale_connection)
 set_tests_properties(test_cancel_stale_connection PROPERTIES TIMEOUT 90)
 
+# 终态回调重入时保留旧历史及新任务
+add_executable(test_terminal_reentry test_terminal_reentry.cpp)
+target_link_libraries(test_terminal_reentry PRIVATE gridyard_core)
+add_test(NAME test_terminal_reentry COMMAND test_terminal_reentry)
+set_tests_properties(test_terminal_reentry PROPERTIES TIMEOUT 60)
+
+# 在 GNU 链接器上暂停指定文件大小调用
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_executable(test_history_order test_history_order.cpp)
+    target_link_libraries(test_history_order PRIVATE gridyard_core)
+    target_link_options(test_history_order PRIVATE
+        "LINKER:--wrap=_ZNSt10filesystem9file_sizeERKNS_7__cxx114pathERSt10error_code")
+    add_test(NAME test_history_order COMMAND test_history_order)
+    set_tests_properties(test_history_order PROPERTIES TIMEOUT 60)
+endif()
+
 # 数据队列饱和时保留取消帧空间
 add_executable(test_cancel_backpressure test_cancel_backpressure.cpp)
 target_link_libraries(test_cancel_backpressure PRIVATE gridyard_core)

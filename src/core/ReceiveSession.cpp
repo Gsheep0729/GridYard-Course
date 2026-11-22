@@ -99,8 +99,21 @@ std::string ReceiveSession::decide(bool accept)
         _state = State::Rejected;
         return response(_session, false, 5001);
     }
-    _file = std::make_unique<IncomingFile>(_directory, _fileName, _size, _digest);
-    if (!_file->ready()) {
+    return decidePrepared(prepareFile());
+}
+
+// 使用不会随会话状态改变的请求信息创建临时文件
+std::shared_ptr<IncomingFile> ReceiveSession::prepareFile() const
+{
+    return std::make_shared<IncomingFile>(_directory, _fileName, _size, _digest);
+}
+
+// 仅在仍等待决定时接管文件并回复对端
+std::string ReceiveSession::decidePrepared(std::shared_ptr<IncomingFile> file)
+{
+    if (_state != State::Waiting) return {};
+    _file = std::move(file);
+    if (!_file || !_file->ready()) {
         _file.reset();
         _state = State::Failed;
         return response(_session, false, 4001);

@@ -24,6 +24,7 @@ public:
         std::u16string name;  // 单文件名
         std::uint64_t size;  // 声明长度
         std::u16string session;  // 会话标识
+        std::uint64_t generation;  // 准入代次
     };
     enum class Result { Saved, Rejected, Failed, Disconnected, Cancelled, TimedOut };
     using OfferCallback = std::function<void(const Offer &)>;
@@ -37,9 +38,11 @@ public:
         bool outgoing{false};  // 发送方向
         Result result{Result::Failed};  // 收发终态
         std::uint64_t processed{0};  // 已处理字节数
+        std::int64_t completedAt{0};  // 终态发生的秒级时间
         std::filesystem::path savedPath;  // 接收端保存位置
     };
     using TerminalCallback = std::function<void(const Terminal &)>;
+    using HistoryCallback = std::function<void(const Terminal &, bool)>;
     using ProgressCallback = std::function<void(const std::u16string &, std::uint64_t, std::uint64_t)>;
     using ReceiptSender = std::function<bool(const std::function<bool()> &)>;
     using OpenDispatcher = std::function<void(std::function<void()>)>;
@@ -64,8 +67,10 @@ public:
     // 异步准备文件并连接对端，忙时返回 false
     bool send(const std::string &address, std::uint16_t port, const std::filesystem::path &file,
               std::u16string session, std::u16string senderId, std::u16string senderName);
-    // 设置终态持久化回调，回调在业务线程执行
+    // 设置立即通知界面的终态回调
     void setTerminalCallback(TerminalCallback callback);
+    // 设置等待文件大小后调用的历史回调
+    void setHistoryCallback(HistoryCallback callback);
     // 设置业务线程的字节进度通知
     void setProgressCallback(ProgressCallback callback);
     // 设置同步执行的回执发送策略，空策略使用默认网络发送
@@ -75,6 +80,8 @@ public:
     // 测试连接可达性，结果由网络线程回调
     void connectToHost(const std::string &address, std::uint16_t port,
                        std::function<void(const std::string &)> callback);
+    // 判断排队通知是否仍属于当前接收请求
+    bool currentOffer(std::uint64_t generation);
     // 对当前接收请求做一次决定
     bool decide(bool accept);
     // 异步取消指定会话，等待确认时按拒绝处理

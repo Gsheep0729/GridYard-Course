@@ -31,8 +31,10 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 class ControllerTransferProbe {
 public:
@@ -93,8 +95,9 @@ int main(int argc, char *argv[])
     auto *window = qobject_cast<QQuickWindow *>(ControllerTransferProbe::window(controller));
     if (!window || controller->networkStatus().contains(QStringLiteral("失败"))) return 2;
     const auto fileName = home.path() + "/source.txt";
+    const QByteArray content(4 * 1024 * 1024 + 17, 'x');
     QFile source{fileName};
-    if (!source.open(QIODevice::WriteOnly) || source.write("test") != 4) return 3;
+    if (!source.open(QIODevice::WriteOnly) || source.write(content) != content.size()) return 3;
     source.close();
     const auto receivePath = home.path() + "/receive";
     if (!QDir{}.mkpath(receivePath)) return 14;
@@ -162,7 +165,7 @@ int main(int argc, char *argv[])
             ControllerTransferProbe::postProgress(controller, session, processed, total);
         });
         QFile saved{receivePath + "/source.txt"};
-        if (!saved.open(QIODevice::ReadOnly) || saved.readAll() != QByteArray{"test"}) return 21;
+        if (!saved.open(QIODevice::ReadOnly) || saved.readAll() != content) return 21;
     }
     {
         auto sender = std::make_unique<TransferService>(0, std::filesystem::path{home.path().toStdString()},
@@ -178,19 +181,52 @@ int main(int argc, char *argv[])
         TransferService sender{0, std::filesystem::path{home.path().toStdString()}, {}, {}};
         if (!sender.send("127.0.0.1", 35100, fileName.toStdString(), u"close-session", u"device", u"sender")) return 4;
         if (!waitUntil([&] { return controller->offerPending(); })) return 5;
+        auto gate = std::make_shared<ProgressGate>();
+        auto written = std::make_shared<std::atomic<std::uint64_t>>(0);
+        ControllerTransferProbe::setProgress(controller, [controller, gate, written](const auto &session, auto processed, auto total) {
+            ControllerTransferProbe::postProgress(controller, session, processed, total);
+            if (session != u"close-session" || processed == 0 || processed >= total) return;
+            written->store(processed);
+            std::unique_lock lock{gate->mutex};
+            gate->entered = true;
+            gate->changed.notify_all();
+            if (!gate->changed.wait_for(lock, std::chrono::seconds{8}, [&] { return gate->released; })) gate->expired = true;
+        });
+        if (!QMetaObject::invokeMethod(accept, "clicked")) return 6;
+        if (!waitUntil([&] { std::lock_guard lock{gate->mutex}; return gate->entered; })) return 7;
+        bool partial = false;
+        for (const auto &entry : std::filesystem::directory_iterator(receivePath.toStdString())) {
+            if (!entry.path().filename().string().starts_with(".gridyard-")) continue;
+            const auto size = entry.file_size();
+            partial = size == written->load() && size > 0 && size < static_cast<std::uint64_t>(content.size());
+        }
         window->close();
-        if (!waitUntil([&] { return dialog->property("visible").toBool(); })) return 6;
-        if (!QMetaObject::invokeMethod(cancel, "clicked")) return 7;
-        if (!waitUntil([&] { return !dialog->property("visible").toBool(); }) || !window->isVisible()
-            || !controller->offerPending()) return 8;
-        window->close();
-        if (!waitUntil([&] { return dialog->property("visible").toBool(); })) return 9;
+        if (!partial || !waitUntil([&] { return dialog->property("visible").toBool(); })) {
+            std::lock_guard lock{gate->mutex};
+            gate->released = true;
+            gate->changed.notify_all();
+            return 8;
+        }
         bool expired = false;
         QTimer::singleShot(0, &application, [confirm] { QMetaObject::invokeMethod(confirm, "clicked"); });
         QTimer::singleShot(10000, &application, [&] { expired = true; application.exit(10); });
         application.exec();
         if (expired) result = 10;
+        std::thread release{[gate] {
+            std::this_thread::sleep_for(std::chrono::milliseconds{200});
+            std::lock_guard lock{gate->mutex};
+            gate->released = true;
+            gate->changed.notify_all();
+        }};
         AppController::shutdown();
+        release.join();
+        if (gate->expired) result = 30;
+        QFile published{receivePath + "/source.txt"};
+        if (!published.open(QIODevice::ReadOnly) || published.readAll() != content
+            || std::filesystem::exists(std::filesystem::path{receivePath.toStdString()} / "source (1).txt")) result = 31;
+        for (const auto &entry : std::filesystem::directory_iterator(receivePath.toStdString())) {
+            if (entry.path().filename().string().starts_with(".gridyard-")) result = 32;
+        }
     }
     {
         TransferService probe{35100, std::filesystem::path{home.path().toStdString()}, {}, {}};
@@ -204,7 +240,10 @@ int main(int argc, char *argv[])
         history.query("close-session", [found](auto record, const auto &) { found->set_value(std::move(record)); });
         if (future.wait_for(std::chrono::seconds{10}) != std::future_status::ready) return 11;
         const auto record = future.get();
-        if (!record || record->state != "failed" || record->direction != "receive") return 12;
+        if (!record || record->state != "failed" || record->direction != "receive") {
+            std::cerr << "close-session history=" << (record ? record->state : "missing") << '\n';
+            return 12;
+        }
     }
     sqlite3 *connection = nullptr;
     if (sqlite3_open_v2(db.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
@@ -213,7 +252,7 @@ int main(int argc, char *argv[])
     }
     sqlite3_stmt *statement = nullptr;
     const char *sql = "SELECT session_id, state, direction, COUNT(*) FROM transfer_history "
-                      "WHERE session_id IN ('return-session', 'disconnect-session') GROUP BY session_id, state, direction";
+                      "WHERE session_id IN ('return-session', 'disconnect-session', 'close-session') GROUP BY session_id, state, direction";
     if (sqlite3_prepare_v2(connection, sql, -1, &statement, nullptr) != SQLITE_OK) {
         sqlite3_close(connection);
         return 26;
@@ -226,11 +265,12 @@ int main(int argc, char *argv[])
         const std::string direction{reinterpret_cast<const char *>(sqlite3_column_text(statement, 2))};
         if (direction != "receive" || sqlite3_column_int(statement, 3) != 1
             || (session == "return-session" && state != "saved")
-            || (session == "disconnect-session" && state != "disconnected")) result = 27;
+            || (session == "disconnect-session" && state != "disconnected")
+            || (session == "close-session" && state != "failed")) result = 27;
         ++rows;
     }
     sqlite3_finalize(statement);
     sqlite3_close(connection);
-    if (step != SQLITE_DONE || rows != 2 || completed != 1 || disconnected != 1) result = 28;
+    if (step != SQLITE_DONE || rows != 3 || completed != 1 || disconnected != 1) result = 28;
     return result;
 }

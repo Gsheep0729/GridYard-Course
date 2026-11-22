@@ -46,7 +46,13 @@ IncomingFile::IncomingFile(const std::filesystem::path &directory, const std::st
         _failed = true;
         return;
     }
-    _temporary = buffer.data();
+    try {
+        _temporary = buffer.data();
+    } catch (...) {
+        ::close(_file);
+        ::unlink(buffer.data());
+        throw;
+    }
 }
 
 // 生命周期结束时清除半成品

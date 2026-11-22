@@ -13,7 +13,6 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
-#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QSysInfo>
@@ -66,7 +65,9 @@ AppController::AppController(QObject *parent)
             const auto sender = QString::fromStdU16String(offer.sender);
             const auto size = QString::number(static_cast<qulonglong>(offer.size));
             const auto session = QString::fromStdU16String(offer.session);
-            QMetaObject::invokeMethod(this, [this, name, sender, size, session] {
+            const auto generation = offer.generation;
+            QMetaObject::invokeMethod(this, [this, name, sender, size, session, generation] {
+                if (!_transfer->currentOffer(generation)) return;
                 _progress.begin(session, size.toULongLong());
                 _transferName = name;
                 _transferSession = session;
@@ -84,7 +85,7 @@ AppController::AppController(QObject *parent)
     _transfer->setProgressCallback([this](const std::u16string &id, std::uint64_t processed, std::uint64_t total) {
         postTransferProgress(QString::fromStdU16String(id), processed, total);
     });
-    _transfer->setTerminalCallback([this](const TransferService::Terminal &terminal) {
+    _transfer->setHistoryCallback([this](const TransferService::Terminal &terminal, bool) {
         HistoryRecord record;
         record.session = QString::fromStdU16String(terminal.session).toStdString();
         record.name = terminal.outgoing ? terminal.source.filename().string()
@@ -92,7 +93,7 @@ AppController::AppController(QObject *parent)
         record.peer = QString::fromStdU16String(terminal.peer).toStdString();
         record.size = terminal.size;
         record.direction = terminal.outgoing ? "send" : "receive";
-        record.time = QDateTime::currentSecsSinceEpoch();
+        record.time = terminal.completedAt;
         record.state = terminal.result == TransferService::Result::Saved ? "saved"
             : terminal.result == TransferService::Result::Rejected ? "rejected"
             : terminal.result == TransferService::Result::Disconnected ? "disconnected"
@@ -101,6 +102,8 @@ AppController::AppController(QObject *parent)
         else if (terminal.result == TransferService::Result::Disconnected) record.reason = "连接中断";
         else if (terminal.result == TransferService::Result::TimedOut) record.reason = "传输超时";
         _history->write(std::move(record));
+    });
+    _transfer->setTerminalCallback([this](const TransferService::Terminal &terminal) {
         postTransferTerminal(QString::fromStdU16String(terminal.session),
                              QString::fromStdString(terminal.savedPath.string()),
                              terminal.processed, terminal.size,

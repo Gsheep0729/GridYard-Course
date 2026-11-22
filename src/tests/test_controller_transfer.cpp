@@ -23,6 +23,8 @@
 #include <QThread>
 #include <QUrl>
 
+#include <sqlite3.h>
+
 #include <functional>
 #include <future>
 #include <iostream>
@@ -234,6 +236,11 @@ int main(int argc, char *argv[])
             || !retry.open(QIODevice::ReadOnly) || !retry.readAll().isEmpty()) result = 14;
     }
     const auto session = sender->transferSession().toStdString();
+    std::string missingSession;
+    if (result == 0) {
+        if (!send(QStringLiteral("127.0.0.1"), home.path() + "/missing.bin", QStringLiteral("传输失败"))) result = 24;
+        missingSession = sender->transferSession().toStdString();
+    }
     if (result == 0) {
         QCoreApplication::processEvents();
         ControllerTransferProbe::begin(sender, QStringLiteral("current"));
@@ -270,6 +277,25 @@ int main(int argc, char *argv[])
             return record && record->state == "saved" && record->direction == direction;
         };
         if (session.empty() || !check(1, "send") || !check(2, "receive")) result = 16;
+    }
+    if (result == 0) {
+        const auto db = home.path().toStdString() + "/data/GridYard/instance-1/history.sqlite";
+        sqlite3 *connection = nullptr;
+        sqlite3_stmt *statement = nullptr;
+        if (missingSession.empty() || sqlite3_open_v2(db.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK
+            || sqlite3_prepare_v2(connection, "SELECT state, direction, size, count(*) FROM transfer_history WHERE session_id=?",
+                                  -1, &statement, nullptr) != SQLITE_OK
+            || sqlite3_bind_text(statement, 1, missingSession.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK
+            || sqlite3_step(statement) != SQLITE_ROW
+            || sqlite3_column_type(statement, 0) == SQLITE_NULL
+            || std::string{reinterpret_cast<const char *>(sqlite3_column_text(statement, 0))} != "failed"
+            || std::string{reinterpret_cast<const char *>(sqlite3_column_text(statement, 1))} != "send"
+            || sqlite3_column_int64(statement, 2) != 0 || sqlite3_column_int(statement, 3) != 1) {
+            std::cerr << "缺失文件终态未按会话保存\n";
+            result = 25;
+        }
+        if (statement) sqlite3_finalize(statement);
+        if (connection) sqlite3_close(connection);
     }
     return result;
 }

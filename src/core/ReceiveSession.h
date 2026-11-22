@@ -46,6 +46,10 @@ public:
     const std::filesystem::path &savedPath() const;
     // 接受或拒绝请求，返回发送给对端的响应载荷
     std::string decide(bool accept);
+    // 按冻结的请求信息准备临时文件
+    std::shared_ptr<IncomingFile> prepareFile() const;
+    // 接管准备结果后生成响应
+    std::string decidePrepared(std::shared_ptr<IncomingFile> file);
     // 忙时结束请求并返回关联会话的失败响应
     std::string unavailable();
     // 消费数据块载荷，最后一块或失败时返回确认载荷
@@ -67,7 +71,7 @@ private:
     std::string _digest;  // 声明的摘要
     std::uint64_t _size{0};  // 声明字节数
     std::uint64_t _received{0};  // 已写入字节数
-    std::unique_ptr<IncomingFile> _file;  // 当前临时文件
+    std::shared_ptr<IncomingFile> _file;  // 当前临时文件
 };
 
 // 发送端严格核对保存回执的会话、文件和成功标志

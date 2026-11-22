@@ -29,9 +29,10 @@ constexpr std::size_t kBufferSize = 4 * 1024 * 1024;  // 与主仓读取缓冲�
 
 // 保持同一个打开文件用于摘要与后续读取，避免文件名替换改变来源
 SendSession::SendSession(const std::filesystem::path &file, std::u16string session,
-                         std::u16string senderId, std::u16string senderName)
+                         std::u16string senderId, std::u16string senderName, const std::atomic_bool *cancelled)
     : _session{std::move(session)}
 {
+    if (cancelled && cancelled->load()) return;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(file, ec) || ec) return;
     const auto size = std::filesystem::file_size(file, ec);
@@ -43,13 +44,14 @@ SendSession::SendSession(const std::filesystem::path &file, std::u16string sessi
     std::vector<char> buffer(kBufferSize);
     std::uint64_t read = 0;
     while (read < _size) {
+        if (cancelled && cancelled->load()) return;
         const auto count = static_cast<std::streamsize>(std::min<std::uint64_t>(_size - read, buffer.size()));
         _file.read(buffer.data(), count);
-        if (_file.gcount() != count) return;
+        if ((cancelled && cancelled->load()) || _file.gcount() != count) return;
         hasher.process(buffer.begin(), buffer.begin() + count);
         read += static_cast<std::uint64_t>(count);
     }
-    if (_file.peek() != std::char_traits<char>::eof() || _file.bad()) return;
+    if ((cancelled && cancelled->load()) || _file.peek() != std::char_traits<char>::eof() || _file.bad()) return;
     _file.clear();
     _file.seekg(0);
     if (!_file) return;
