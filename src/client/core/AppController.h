@@ -11,21 +11,28 @@
 
 #pragma once
 
+#include <QList>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QUrl>
+#include <QVariant>
 #include <QtQml/qqmlregistration.h>
 
 #include "TransferProgress.h"
 
+#include <functional>
+#include <cstdint>
 #include <memory>
 
 class QQmlEngine;
 class QJSEngine;
 class QQmlApplicationEngine;
+class QTimer;
 class ReceiveDesk;
 class ReceiveDirectory;
 class InstanceConfig;
+class InstanceRegistry;
 class TransferService;
 class TransferHistory;
 
@@ -36,6 +43,24 @@ private:
     QML_SINGLETON
     Q_PROPERTY(QString applicationName READ applicationName NOTIFY applicationNameChanged)
     Q_PROPERTY(QString applicationVersion READ applicationVersion NOTIFY applicationVersionChanged)
+    Q_PROPERTY(QString localDeviceName READ localDeviceName CONSTANT)
+    Q_PROPERTY(QString localEndpointText READ localEndpointText CONSTANT)
+    Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
+    Q_PROPERTY(QVariantList localInstances READ localInstances NOTIFY localInstancesChanged)
+    Q_PROPERTY(QVariantList instanceList READ instanceList NOTIFY instanceListChanged)
+    Q_PROPERTY(QString instanceLimitReason READ instanceLimitReason NOTIFY instanceLimitReasonChanged)
+    Q_PROPERTY(QString selectedKey READ selectedKey NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedName READ selectedName NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedSubtitle READ selectedSubtitle NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedStatus READ selectedStatus NOTIFY selectionChanged)
+    Q_PROPERTY(bool selectionIsDevice READ selectionIsDevice NOTIFY selectionChanged)
+    Q_PROPERTY(bool activeTaskReachable READ activeTaskReachable NOTIFY transferChanged)
+    Q_PROPERTY(QString activeTaskLabel READ activeTaskLabel NOTIFY transferChanged)
+    Q_PROPERTY(bool pendingFileReady READ pendingFileReady NOTIFY pendingChanged)
+    Q_PROPERTY(QString pendingFileName READ pendingFileName NOTIFY pendingChanged)
+    Q_PROPERTY(QString pendingTargetLabel READ pendingTargetLabel NOTIFY pendingChanged)
+    Q_PROPERTY(QString pendingTargetKey READ pendingTargetKey NOTIFY pendingChanged)
+    Q_PROPERTY(QString taskOwnerKey READ taskOwnerKey NOTIFY transferChanged)
     Q_PROPERTY(QString receiveRootPath READ receiveRootPath NOTIFY receiveRootPathChanged)
     Q_PROPERTY(QString receiveStatus READ receiveStatus NOTIFY receiveStatusChanged)
     Q_PROPERTY(QString settingsDraftPath READ settingsDraftPath NOTIFY settingsDraftPathChanged)
@@ -54,9 +79,14 @@ private:
     Q_PROPERTY(QString transferBytes READ transferBytes NOTIFY transferChanged)
     Q_PROPERTY(double transferRatio READ transferRatio NOTIFY transferChanged)
     Q_PROPERTY(QString sendError READ sendError NOTIFY transferChanged)
+    Q_PROPERTY(QString transferPhase READ transferPhase NOTIFY transferChanged)
+    Q_PROPERTY(QString transferTaskType READ transferTaskType NOTIFY transferChanged)
     Q_PROPERTY(bool transferBusy READ transferBusy NOTIFY transferChanged)
     Q_PROPERTY(bool offerPending READ offerPending NOTIFY transferChanged)
     Q_PROPERTY(QString historyWarning READ historyWarning NOTIFY historyWarningChanged)
+    Q_PROPERTY(int listenPort READ listenPort CONSTANT)
+    Q_PROPERTY(quint64 transferProcessed READ transferProcessed NOTIFY transferChanged)
+    Q_PROPERTY(quint64 transferTotal READ transferTotal NOTIFY transferChanged)
 
 public:
     virtual ~AppController() override;
@@ -72,7 +102,71 @@ public:
     QString applicationName() const;
     // 应用版本，取应用对象上的静态声明
     QString applicationVersion() const;
-    // 默认接收根路径
+    // 本机名称，与发送侧自报名同一来源
+    QString localDeviceName() const;
+    // 本机实例身份与监听端口摘要
+    QString localEndpointText() const;
+    // 运行内手动添加的设备条目，供列表绑定
+    QVariantList devices() const;
+    // 注册表里存活的其他本机实例，独立于手动条目
+    QVariantList localInstances() const;
+    // 实例列表：存在数据的编号与运行中实例的并集
+    QVariantList instanceList() const;
+    // 编号耗尽或拉起失败的原因，设置页常驻展示
+    QString instanceLimitReason() const;
+    // 重新扫描实例数据目录并通知界面
+    Q_INVOKABLE void refreshInstanceList();
+    // 清空本实例缓存，可选连带清理已停止子实例
+    Q_INVOKABLE QString clearCache(bool includeStopped);
+    // 按编号重开实例，结果由轮询与后续提示体现
+    Q_INVOKABLE QString reopenInstance(int instance);
+    // 删除已停止实例的全部数据
+    Q_INVOKABLE QString removeInstance(int instance);
+    // 用户在关窗确认里取消时作废重启，开关已落盘为关
+    Q_INVOKABLE void cancelRestart();
+    // 取走并清除重启标志，供进程入口在退出后重新拉起
+    static bool takeRestartRequest();
+    // 真实监听端口，监听失败时退回编号推算值
+    std::uint16_t boundPort() const;
+    // 当前选中会话的键，空串表示未选择
+    QString selectedKey() const;
+    // 当前选中会话的标题
+    QString selectedName() const;
+    // 当前选中会话的副行说明
+    QString selectedSubtitle() const;
+    // 当前选中会话的状态词
+    QString selectedStatus() const;
+    // 当前选中项是否为设备条目
+    bool selectionIsDevice() const;
+    // 在途任务所属会话是否与当前选中不同
+    bool activeTaskReachable() const;
+    // 返回活动任务的入口文字
+    QString activeTaskLabel() const;
+    // 是否已暂存待发送文件
+    bool pendingFileReady() const;
+    // 暂存文件名
+    QString pendingFileName() const;
+    // 暂存文件的发送目标
+    QString pendingTargetLabel() const;
+    // 暂存文件冻结的目标会话键
+    QString pendingTargetKey() const;
+    // 当前或最近任务所属的会话键
+    QString taskOwnerKey() const;
+    // 按地址和端口添加设备，重复时定位原条目
+    Q_INVOKABLE QString addDevice(const QString &address, int port);
+    // 切换右侧会话
+    Q_INVOKABLE void selectDevice(const QString &key);
+    // 打开文件选择器前冻结当前设备端点
+    Q_INVOKABLE bool beginPickFile();
+    // 暂存选择器的文件，仍归属于冻结的端点
+    Q_INVOKABLE QString setPendingFile(const QUrl &file);
+    // 放弃暂存文件
+    Q_INVOKABLE void cancelPendingFile();
+    // 向冻结端点发送暂存文件
+    Q_INVOKABLE QString sendPendingFile();
+    // 回到当前或最近任务所属会话
+    Q_INVOKABLE bool selectActiveTask();
+    // 返回默认接收根路径
     QString receiveRootPath() const;
     // 接收目录检查状态的界面文字
     QString receiveStatus() const;
@@ -122,8 +216,18 @@ public:
     QString transferBytes() const;
     // 返回展示用进度比例
     double transferRatio() const;
+    // 返回已处理字节数
+    quint64 transferProcessed() const;
+    // 返回声明总字节数
+    quint64 transferTotal() const;
+    // 返回本实例的监听端口
+    int listenPort() const;
     // 返回最近一次发送输入错误
     QString sendError() const;
+    // 返回任务阶段的稳定标识，供任务卡取色
+    QString transferPhase() const;
+    // 返回任务方向标识 send 或 receive
+    QString transferTaskType() const;
     // 返回当前是否占用一笔任务
     bool transferBusy() const;
     // 空闲时关闭准入并允许退出
@@ -151,6 +255,13 @@ public:
 signals:
     void applicationNameChanged();
     void applicationVersionChanged();
+    void devicesChanged();
+    void localInstancesChanged();
+    void instanceListChanged();
+    void instanceLimitReasonChanged();
+    void openRequestHandled();
+    void selectionChanged();
+    void pendingChanged();
     void receiveRootPathChanged();
     void receiveStatusChanged();
     void settingsDraftPathChanged();
@@ -177,10 +288,40 @@ private:
 
     // 创建 QML 引擎并加载主窗口，重复调用不做二次加载
     void initializeUi();
+    // 按地址与端口查找设备条目在列表中的下标，找不到返回 -1
+    int deviceIndex(const QString &key) const;
+    // 在手动条目与本机实例条目中查找，找不到返回空映射
+    QVariantMap peerEntry(const QString &key) const;
+    // 由地址与端口组合设备键，端口不同即不同条目
+    static QString deviceKey(const QString &address, int port);
+    // 重建选中会话的展示字段
+    void refreshSelection();
+    // 设备条目所在会话键，接收会话按文件会话标识生成
+    static QString receiveKey(const QString &session);
+    // 建立历史存储，故障经信号提示界面
+    void openHistory();
+    // 两秒一轮：清过期、同步本机实例、按需拉起、消费打开请求
+    void pollInstances();
+    // 把注册表里存活的其他实例同步为本机测试条目
+    void syncLocalInstances();
+    // 四个闸门同时成立才允许自动拉起
+    bool fixtureLaunchAllowed() const;
+    // 闸门成立时派生一个 fixture 实例
+    void maybeLaunchFixture();
+    // 派生一个子实例，并通过回执轮询统一收尾
+    QString spawnChild(const QStringList &extraArguments);
+    // 拉起收尾：解除在途标志、保留常驻原因
+    void finishChildLaunch(const QString &reason);
+    // 关闭开发者模式时按注册表终止其他实例，不删数据
+    void stopChildInstances();
+    // 请求按正常关窗流程退出，由进程入口在返回后重启
+    void requestRestart();
 
     int _instance{0};  // 启动时确定的实例编号
     bool _developerEnabled{false};  // 已保存的开关
+    bool _fixture{false};  // 本进程是否为自动拉起的测试实例
     std::unique_ptr<InstanceConfig> _config{nullptr};  // 实例配置及路径
+    std::unique_ptr<InstanceRegistry> _registry{nullptr};  // 本机实例注册表
     std::unique_ptr<TransferHistory> _history{nullptr};  // 实例传输历史
     QString _historyWarning;  // 最近存储故障
     std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
@@ -196,7 +337,24 @@ private:
     QString _sendError;  // 发送入口的输入提示
     bool _transferBusy{false};  // 本端任务是否在途
     bool _offerPending{false};  // 是否等待接收确认
+    QVariantList _devices;  // 运行内手动添加的设备条目
+    QVariantList _localInstances;  // 注册表同步的本机实例条目
+    QVariantList _instanceList;  // 实例管理弹窗的数据快照
+    QString _instanceLimitReason;  // 编号耗尽或拉起失败的原因
+    bool _launchPending{false};  // 是否有一次拉起在途
+    bool _launchIsFixture{false};  // 在途拉起是否来自自动拉起
+    int _fixtureFailures{0};  // 本次运行自动拉起的连续失败次数
+    QSet<QString> _handledRequests;  // 已响应但尚未删除的请求文件
+    std::function<bool(const QStringList &)> _childLauncher;  // 子实例派发，留作测试注入
+    QString _selectedKey;  // 当前选中会话键
+    QString _taskOwnerKey;  // 当前或最近任务所属会话键
+    QString _pendingPath;  // 暂存待发送文件路径
+    QString _pendingKey;  // 暂存文件冻结的目标会话键
+    int _pendingPort{0};  // 暂存文件冻结的目标端口
+    QString _pendingAddress;  // 暂存文件冻结的目标地址
+    QString _receivePeerName;  // 本次接收的自报来源
     std::unique_ptr<QQmlApplicationEngine> _engine{nullptr};   // QML 引擎，随控制器销毁
     std::unique_ptr<ReceiveDirectory> _receiveDirectory{nullptr};  // 接收路径持有者
     std::unique_ptr<ReceiveDesk> _receiveDesk{nullptr};        // 接收状态业务入口
+    QTimer *_pollTimer{nullptr};  // 两秒轮询定时器，父对象为控制器
 };

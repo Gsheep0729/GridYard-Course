@@ -131,15 +131,18 @@ const Type = {
     caption: 12,
     body: 14,
     heading: 16,
-    title: 20
+    title: 20,
+    display: 48
 }
 
 // 圆角谱系：只保留本窗口实际使用的方角半径档位
 const Radius = {
+    xs: 4,
     badge: 6,
     sm: 8,
     md: 10,
-    lg: 12
+    lg: 12,
+    xl: 16
 }
 
 // 间距：布局与控件内边距统一取值，避免各处自拟数字
@@ -164,6 +167,7 @@ const Size = {
 
 // 动效时长（毫秒）：悬停与按下反馈使用同一档
 const Motion = {
+    fast: 120,
     base: 160,
     slow: 180
 }

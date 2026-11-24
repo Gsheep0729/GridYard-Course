@@ -46,6 +46,8 @@ private slots:
     void helpFlagExitsZero();
     // 连接参数错误时在创建窗口之前退出
     void invalidConnectionPort();
+    // 孤立的测试实例标记不被接受
+    void standaloneFixtureRejected();
 };
 
 void AppLaunchTest::versionFlagPrintsVersion()
@@ -71,7 +73,10 @@ void AppLaunchTest::helpFlagExitsZero()
 
     QCOMPARE(process.exitStatus(), QProcess::NormalExit);
     QCOMPARE(process.exitCode(), 0);
-    QVERIFY(process.readAllStandardOutput().contains("--version"));
+    const auto output = process.readAllStandardOutput();
+    QVERIFY(output.contains("--version"));
+    // 测试实例标记只供自动拉起，不能出现在用法说明里
+    QVERIFY(!output.contains("--fixture"));
 }
 
 // 非法端口不依赖显示环境即可拒绝
@@ -83,6 +88,18 @@ void AppLaunchTest::invalidConnectionPort()
     QVERIFY2(process.waitForFinished(10000), "应用未在超时前退出");
     QCOMPARE(process.exitStatus(), QProcess::NormalExit);
     QCOMPARE(process.exitCode(), 2);
+}
+
+// 测试实例标记必须与自动编号同用，孤立传入直接拒绝
+void AppLaunchTest::standaloneFixtureRejected()
+{
+    QProcess process;
+    process.setProcessEnvironment(headlessEnvironment());
+    process.start(QStringLiteral(GRIDYARD_APP_PATH), {QStringLiteral("--fixture")});
+    QVERIFY2(process.waitForFinished(10000), "应用未在超时前退出");
+    QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(process.exitCode(), 2);
+    QVERIFY(process.readAllStandardError().contains(QStringLiteral("测试实例标记仅用于自动编号").toUtf8()));
 }
 
 QTEST_APPLESS_MAIN(AppLaunchTest)

@@ -8,6 +8,10 @@ add_library(gridyard_storage STATIC
     storage/ReceiveDirectory.cpp
     storage/InstanceConfig.h
     storage/InstanceConfig.cpp
+    storage/InstanceRegistry.h
+    storage/InstanceRegistry.cpp
+    storage/InstanceStore.h
+    storage/InstanceStore.cpp
     storage/IncomingFile.h
     storage/IncomingFile.cpp
     storage/PicoSha2.h

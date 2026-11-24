@@ -1,11 +1,12 @@
 /**
 * @file    test_close_window.cpp
-* @version 0.3.2
+* @version 1.0.0
 * @date    2026-11-20
 * @author  GridYard Team
 * @brief   在途关窗及退出落库测试
 *
 * 使用隔离窗口和真实回环请求检查返回、确认及退出后的历史。
+* 控件按当前三栏界面登记：侧栏、会话页、接收确认弹窗与关窗确认。
 */
 
 #include "core/AppController.h"
@@ -87,8 +88,19 @@ int main(int argc, char *argv[])
     qputenv("XDG_CONFIG_HOME", (home.path() + "/config").toUtf8());
     qputenv("XDG_DATA_HOME", (home.path() + "/data").toUtf8());
     qputenv("XDG_STATE_HOME", (home.path() + "/state").toUtf8());
+    qputenv("XDG_RUNTIME_DIR", (home.path() + "/runtime").toUtf8());
+    qputenv("XDG_CACHE_HOME", (home.path() + "/cache").toUtf8());
+    QDir{}.mkpath(home.path() + "/runtime");
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
+    // 先在盘上关掉开发者开关，避免构造后第一次保存触发关闭模式的终止与重启
+    if (!QDir{}.mkpath(home.path() + "/config/GridYard/default")) return 46;
+    {
+        QFile seed{home.path() + "/config/GridYard/default/settings.conf"};
+        if (!seed.open(QIODevice::WriteOnly)) return 46;
+        seed.write("developer=0\n");
+        seed.close();
+    }
     QGuiApplication application{argc, argv};
     application.setProperty("instanceNumber", 0);
     auto *controller = AppController::singleton();
@@ -109,7 +121,75 @@ int main(int argc, char *argv[])
     auto *confirm = window->findChild<QObject *>(QStringLiteral("confirmQuitButton"));
     auto *acceptDialog = window->findChild<QObject *>(QStringLiteral("acceptDialog"));
     auto *accept = window->findChild<QObject *>(QStringLiteral("acceptTransferButton"));
-    if (!dialog || !cancel || !confirm || !acceptDialog || !accept) return 16;
+    auto *reject = window->findChild<QObject *>(QStringLiteral("rejectTransferButton"));
+    if (!dialog || !cancel || !confirm || !acceptDialog || !accept || !reject) return 16;
+    // 三栏结构组件：侧栏、设备搜索、添加入口、空态与会话页
+    auto *sidebar = window->findChild<QObject *>(QStringLiteral("sidebar"));
+    auto *search = window->findChild<QObject *>(QStringLiteral("deviceSearchInput"));
+    auto *addButton = window->findChild<QObject *>(QStringLiteral("addDeviceButton"));
+    auto *placeholder = window->findChild<QObject *>(QStringLiteral("homePlaceholder"));
+    auto *sessionView = window->findChild<QObject *>(QStringLiteral("sessionView"));
+    auto *sessionTitle = window->findChild<QObject *>(QStringLiteral("sessionTitleLabel"));
+    auto *sessionSubtitle = window->findChild<QObject *>(QStringLiteral("sessionSubtitleLabel"));
+    auto *sessionStatus = window->findChild<QObject *>(QStringLiteral("sessionStatusLabel"));
+    auto *historyButton = window->findChild<QObject *>(QStringLiteral("sessionHistoryButton"));
+    auto *attachButton = window->findChild<QObject *>(QStringLiteral("attachFileButton"));
+    auto *sendButton = window->findChild<QObject *>(QStringLiteral("sendFileButton"));
+    if (!sidebar || !search || !addButton || !placeholder || !sessionView || !sessionTitle
+        || !sessionSubtitle || !sessionStatus || !historyButton || !attachButton || !sendButton) return 33;
+    // 弹窗登记：手动添加、偏好设置、历史查询与文件选择器
+    auto *addDialog = window->findChild<QObject *>(QStringLiteral("addDeviceDialog"));
+    auto *settingsDialog = window->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    auto *historyDialog = window->findChild<QObject *>(QStringLiteral("historyDialog"));
+    auto *filePicker = window->findChild<QObject *>(QStringLiteral("filePicker"));
+    if (!addDialog || !settingsDialog || !historyDialog || !filePicker) return 34;
+    // 开发者相关弹窗：实例列表与清空缓存入口在打开时才创建
+    auto *instanceManager = window->findChild<QObject *>(QStringLiteral("instanceManagerDialog"));
+    if (!instanceManager) return 47;
+    if (!QMetaObject::invokeMethod(instanceManager, "open")
+        || !waitUntil([&] { return instanceManager->property("visible").toBool(); })) return 48;
+    // 实例列表模型非空时 delegate 会被实例化，能查出加载期看不到的绑定错误
+    if (!window->findChild<QObject *>(QStringLiteral("instanceListView"))) return 49;
+    QMetaObject::invokeMethod(instanceManager, "close");
+    if (!QMetaObject::invokeMethod(settingsDialog, "open")
+        || !waitUntil([&] { return settingsDialog->property("visible").toBool(); })) return 50;
+    if (!window->findChild<QObject *>(QStringLiteral("clearCacheButton"))
+        || !window->findChild<QObject *>(QStringLiteral("instanceLimitReasonLabel"))) return 51;
+    QMetaObject::invokeMethod(settingsDialog, "close");
+    if (!waitUntil([&] { return !settingsDialog->property("visible").toBool(); })) return 52;
+    // 未选择时展示品牌空态，会话页与空态互斥
+    if (!placeholder->property("visible").toBool() || sessionView->property("visible").toBool()) return 35;
+    // 手动添加两台端点：同 IP 不同端口视为不同条目，重复端点定位原条目
+    if (!controller->addDevice(QStringLiteral("192.168.1.20"), 35100).isEmpty()
+        || !controller->addDevice(QStringLiteral("192.168.1.20"), 35110).isEmpty()) return 36;
+    if (controller->devices().size() != 2
+        || controller->addDevice(QStringLiteral("192.168.1.20"), 35100) != QString()
+        || controller->devices().size() != 2) return 37;
+    // 非法地址与越界端口必须被拒，且不留下条目
+    if (controller->addDevice(QStringLiteral("192.168.1.300"), 35100).isEmpty()
+        || controller->addDevice(QStringLiteral("192.168.1.21"), 80).isEmpty()
+        || controller->devices().size() != 2) return 38;
+    // 选中第二台后右栏切到会话页，标题显示该端点
+    const auto secondKey = controller->devices().at(1).toMap().value(QStringLiteral("key")).toString();
+    controller->selectDevice(secondKey);
+    if (!sessionView->property("visible").toBool() || placeholder->property("visible").toBool()
+        || sessionTitle->property("text").toString() != QStringLiteral("192.168.1.20")
+        || !sessionSubtitle->property("text").toString().contains(QStringLiteral("35110"))
+        || sessionStatus->property("text").toString() != QStringLiteral("未验证")) return 39;
+    // 文件目标在打开选择器时冻结：切到第一台后再选文件，发送目标仍是第二台
+    if (!controller->beginPickFile()) return 40;
+    const auto firstKey = controller->devices().at(0).toMap().value(QStringLiteral("key")).toString();
+    controller->selectDevice(firstKey);
+    if (!controller->setPendingFile(QUrl::fromLocalFile(fileName)).isEmpty()) return 41;
+    if (controller->pendingTargetKey() != secondKey
+        || controller->pendingTargetLabel() != QStringLiteral("192.168.1.20:35110")) return 42;
+    // 冻结目标不在当前会话时不展示待发送文件，回到原会话后恢复
+    if (sessionView->property("pendingVisible").toBool()) return 43;
+    controller->selectDevice(secondKey);
+    if (!sessionView->property("pendingVisible").toBool()) return 44;
+    controller->cancelPendingFile();
+    controller->selectDevice(QString{});
+    if (!placeholder->property("visible").toBool()) return 45;
     int completed = 0;
     int disconnected = 0;
     QObject::connect(controller, &AppController::transferChanged, &application, [&] {

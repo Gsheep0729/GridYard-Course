@@ -16,7 +16,7 @@ class InstanceConfig {
 public:
     // 根据实例号与环境确定资源路径
     explicit InstanceConfig(int instance);
-    // 读取已保存的开发者入口开关
+    // 读取已保存的开发者入口开关，无配置或配置损坏时视为开启
     bool developerEnabled() const;
     // 保存开关，失败时返回假
     bool saveDeveloperEnabled(bool enabled) const;

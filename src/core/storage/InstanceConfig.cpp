@@ -46,7 +46,7 @@ InstanceConfig::InstanceConfig(int instance)
     }
 }
 
-// 缺失或损坏的配置按关闭处理
+// 缺失、读不到或损坏的配置按开启处理，显式 developer=0 仍为关闭
 bool InstanceConfig::developerEnabled() const
 {
     std::ifstream in{_configPath};
@@ -55,7 +55,7 @@ bool InstanceConfig::developerEnabled() const
         if (value == "developer=1") return true;
         if (value == "developer=0") return false;
     }
-    return false;
+    return true;
 }
 
 // 写临时文件并原子替换，避免写入失败损坏原配置

@@ -100,9 +100,21 @@ int main(int argc, char *argv[])
     environment.insert(QStringLiteral("XDG_CONFIG_HOME"), home.path() + QStringLiteral("/config"));
     environment.insert(QStringLiteral("XDG_DATA_HOME"), home.path() + QStringLiteral("/data"));
     environment.insert(QStringLiteral("XDG_STATE_HOME"), home.path() + QStringLiteral("/state"));
+    environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), home.path() + QStringLiteral("/runtime"));
+    environment.insert(QStringLiteral("XDG_CACHE_HOME"), home.path() + QStringLiteral("/cache"));
     environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
     environment.insert(QStringLiteral("QT_QUICK_BACKEND"), QStringLiteral("software"));
+    CHECK(QDir{}.mkpath(home.path() + QStringLiteral("/runtime")));
+    // 普通实例默认开启开发者模式，测试里先关掉，避免自动派生的子实例占用端口
+    CHECK(QDir{}.mkpath(home.path() + QStringLiteral("/config/GridYard/default")));
+    {
+        QFile defaultConfig{home.path() + QStringLiteral("/config/GridYard/default/settings.conf")};
+        CHECK(defaultConfig.open(QIODevice::WriteOnly));
+        CHECK(defaultConfig.write("developer=0\n") == 12);
+        defaultConfig.close();
+    }
 
+    CHECK(canBind(35100));
     CHECK(canBind(35110));
     CHECK(canBind(35120));
     CHECK(canBind(35130));
@@ -216,6 +228,54 @@ int main(int argc, char *argv[])
     CHECK(canBind(35120));
 
     const auto lockRoot = home.path() + QStringLiteral("/data/GridYard/instance-locks");
+    const auto runtimeRoot = home.path() + QStringLiteral("/runtime/GridYard");
+
+    // 普通实例先等 0 号锁：持有 3 秒后释放，产品进程应在 5 秒重试窗口内启动
+    auto zeroLock = std::make_unique<QLockFile>(lockRoot + QStringLiteral("/0.lock"));
+    zeroLock->setStaleLockTime(0);
+    CHECK(zeroLock->tryLock(0));
+    Child ordinary;
+    ordinary.process.setProcessEnvironment(environment);
+    ordinary.process.start(QStringLiteral(GRIDYARD_APP_PATH), {});
+    CHECK(ordinary.process.waitForStarted(5000));
+    QThread::msleep(3000);
+    CHECK(ordinary.process.state() != QProcess::NotRunning);
+    zeroLock->unlock();
+    CHECK(waitForLog(ordinary.process, home.path() + QStringLiteral("/state/GridYard/default/gridyard.log"),
+                     QByteArrayLiteral("35100")));
+    // 启动成功后写出自身注册表条目，目录与锁目录不同源
+    const auto selfEntry = runtimeRoot + QStringLiteral("/instances/0.json");
+    QElapsedTimer entryTimer;
+    entryTimer.start();
+    while (entryTimer.elapsed() < 5000 && !QFile::exists(selfEntry)
+           && ordinary.process.state() != QProcess::NotRunning) {
+        ordinary.process.waitForFinished(1);
+        QThread::msleep(25);
+    }
+    CHECK(QFile::exists(selfEntry));
+    ordinary.process.kill();
+    CHECK(ordinary.process.waitForFinished(5000));
+
+    // 一直占着 0 号锁：普通实例不得静默退出，写入打开请求并给出提示
+    CHECK(zeroLock->tryLock(0));
+    Child notice;
+    notice.process.setProcessEnvironment(environment);
+    notice.process.start(QStringLiteral(GRIDYARD_APP_PATH), {});
+    CHECK(notice.process.waitForFinished(15000));
+    CHECK(notice.process.exitStatus() == QProcess::NormalExit);
+    CHECK(notice.process.exitCode() == 1);
+    CHECK(notice.process.readAllStandardError().contains(QStringLiteral("已有一个 GridYard 在本机运行").toUtf8()));
+    bool requestWritten = false;
+    if (QDir{runtimeRoot + QStringLiteral("/requests")}.exists()) {
+        for (const auto &name : QDir{runtimeRoot + QStringLiteral("/requests")}.entryList(QStringList{QStringLiteral("open-*.json")})) {
+            requestWritten = requestWritten || !name.isEmpty();
+        }
+    }
+    CHECK(requestWritten);
+    zeroLock->unlock();
+    // 请求文件属于已退出的提示进程，清掉免得后续轮询残留
+    QDir{runtimeRoot + QStringLiteral("/requests")}.removeRecursively();
+
     std::vector<std::unique_ptr<QLockFile>> locks;
     for (int number = 1; number <= 9; ++number) {
         auto lock = std::make_unique<QLockFile>(lockRoot + QStringLiteral("/%1.lock").arg(number));

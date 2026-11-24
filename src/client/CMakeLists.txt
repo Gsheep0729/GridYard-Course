@@ -13,20 +13,33 @@ set(GRIDYARD_CLIENT_CORE_SOURCES
 
 set(GRIDYARD_CLIENT_QML_FILES
     Main.qml
-    ui/BrandRail.qml
-    ui/ReceiveSidebar.qml
-    ui/WorkspacePanel.qml
+    ui/Sidebar.qml
+    ui/PeerListView.qml
+    ui/DeviceCard.qml
+    ui/AddDeviceDialog.qml
+    ui/HomePlaceholder.qml
+    ui/EmptyState.qml
+    ui/DeviceSessionView.qml
+    ui/TransferTaskCard.qml
+    ui/SettingsDialog.qml
+    ui/HistoryDialog.qml
+    ui/AcceptDialog.qml
+    ui/DialogHeader.qml
+    ui/GlyphIcon.qml
     ui/FileTypeIcon.qml
     ui/SettingsCard.qml
     ui/AppSwitch.qml
     ui/Toast.qml
+    ui/InstanceNotice.qml
+    ui/InstanceManagerDialog.qml
 )
 
 set(GRIDYARD_CLIENT_UTIL_FILES
     utils/Style.js
+    utils/FormatUtils.js
 )
 
-set_source_files_properties(utils/Style.js PROPERTIES
+set_source_files_properties(utils/Style.js utils/FormatUtils.js PROPERTIES
     QT_QML_SKIP_QMLDIR_ENTRY TRUE
 )
 
@@ -52,6 +65,13 @@ qt_add_qml_module(appGridYard
         icons/file-image.svg
         icons/file-video.svg
         icons/gridyard.png
+        icons/icon-close.svg
+        icons/icon-plus.svg
+        icons/icon-ellipsis.svg
+        icons/icon-chevron-down.svg
+        icons/icon-chevron-right.svg
+        icons/icon-history.svg
+        icons/icon-clear.svg
 )
 
 target_compile_features(appGridYard PRIVATE cxx_std_23)

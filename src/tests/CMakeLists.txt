@@ -158,17 +158,26 @@ add_test(NAME test_transfer_progress COMMAND test_transfer_progress)
 
 # 隔离窗口确认返回、在途退出与重启查询
 qt_add_executable(test_close_window test_close_window.cpp)
-set(close_qml_files Main.qml ui/BrandRail.qml ui/ReceiveSidebar.qml ui/WorkspacePanel.qml
-    ui/FileTypeIcon.qml ui/SettingsCard.qml ui/AppSwitch.qml ui/Toast.qml utils/Style.js)
+set(close_qml_files Main.qml
+    ui/Sidebar.qml ui/PeerListView.qml ui/DeviceCard.qml ui/AddDeviceDialog.qml
+    ui/HomePlaceholder.qml ui/EmptyState.qml ui/DeviceSessionView.qml ui/TransferTaskCard.qml
+    ui/SettingsDialog.qml ui/HistoryDialog.qml ui/AcceptDialog.qml ui/DialogHeader.qml
+    ui/GlyphIcon.qml ui/FileTypeIcon.qml ui/SettingsCard.qml ui/AppSwitch.qml ui/Toast.qml
+    ui/InstanceNotice.qml ui/InstanceManagerDialog.qml
+    utils/Style.js utils/FormatUtils.js)
 set(close_qml_sources)
 foreach(file IN LISTS close_qml_files)
     set(source "${CMAKE_SOURCE_DIR}/client/${file}")
     set_source_files_properties("${source}" PROPERTIES QT_RESOURCE_ALIAS "${file}")
     list(APPEND close_qml_sources "${source}")
 endforeach()
-set_source_files_properties("${CMAKE_SOURCE_DIR}/client/utils/Style.js" PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE)
+set_source_files_properties("${CMAKE_SOURCE_DIR}/client/utils/Style.js"
+    "${CMAKE_SOURCE_DIR}/client/utils/FormatUtils.js"
+    PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE)
 set(close_icons folder.svg file-archive.svg file-audio.svg file-code.svg file-document.svg
-    file-executable.svg file-generic.svg file-image.svg file-video.svg gridyard.png)
+    file-executable.svg file-generic.svg file-image.svg file-video.svg gridyard.png
+    icon-close.svg icon-plus.svg icon-ellipsis.svg icon-chevron-down.svg icon-chevron-right.svg
+    icon-history.svg icon-clear.svg)
 set(close_icon_sources)
 foreach(file IN LISTS close_icons)
     set(source "${CMAKE_SOURCE_DIR}/client/icons/${file}")
@@ -210,7 +219,7 @@ target_compile_definitions(test_app_instances PRIVATE GRIDYARD_APP_PATH="$<TARGE
 target_link_libraries(test_app_instances PRIVATE Qt6::Core)
 add_dependencies(test_app_instances appGridYard)
 add_test(NAME test_app_instances COMMAND test_app_instances)
-set_tests_properties(test_app_instances PROPERTIES TIMEOUT 90)
+set_tests_properties(test_app_instances PROPERTIES TIMEOUT 150)
 
 # 版本检查脚本正负例：脚本自身与四处声明的一致性
 add_executable(test_version_script test_version_script.cpp)
@@ -230,3 +239,30 @@ target_compile_definitions(test_style_script PRIVATE
 )
 target_link_libraries(test_style_script PRIVATE Qt6::Test)
 add_test(NAME test_style_script COMMAND test_style_script)
+
+# 实例注册表：条目往返、损坏内容丢弃、存活判定、过期清理与请求文件
+add_executable(test_instance_registry test_instance_registry.cpp)
+target_link_libraries(test_instance_registry PRIVATE gridyard_storage)
+add_test(NAME test_instance_registry COMMAND test_instance_registry)
+set_tests_properties(test_instance_registry PROPERTIES TIMEOUT 30)
+
+# 实例数据枚举与两级清理边界
+add_executable(test_instance_store test_instance_store.cpp)
+target_link_libraries(test_instance_store PRIVATE gridyard_storage)
+add_test(NAME test_instance_store COMMAND test_instance_store)
+set_tests_properties(test_instance_store PROPERTIES TIMEOUT 30)
+
+# 控制器轮询、四条拉起闸门与清空缓存边界：四种模式各自独立进程
+qt_add_executable(test_instance_poll test_instance_poll.cpp)
+qt_add_qml_module(test_instance_poll
+    URI cqnu.gridyard.client
+    VERSION 1.0
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/poll_module"
+    SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
+    QML_FILES ${close_qml_sources}
+    RESOURCES ${close_icon_sources}
+)
+target_include_directories(test_instance_poll PRIVATE ${CMAKE_SOURCE_DIR}/client ${CMAKE_SOURCE_DIR}/client/core)
+target_link_libraries(test_instance_poll PRIVATE gridyard_core Qt6::Quick Qt6::QuickControls2)
+add_test(NAME test_instance_poll COMMAND test_instance_poll)
+set_tests_properties(test_instance_poll PROPERTIES TIMEOUT 180)

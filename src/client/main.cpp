@@ -11,19 +11,26 @@
 */
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLockFile>
+#include <QProcess>
+#include <QQmlApplicationEngine>
+#include <QQuickStyle>
 
 #include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "core/AppController.h"
 #include "storage/InstanceConfig.h"
+#include "storage/InstanceRegistry.h"
 
 namespace {
 
@@ -67,6 +74,29 @@ void reportLaunch(const QString &path, const char *result)
     if (file.open(QIODevice::WriteOnly | QIODevice::ExistingOnly)) file.write(result);
 }
 
+// 已有实例在运行时展示最小提示窗口；窗口不可用时退化为一行 stderr
+int showInstanceNotice()
+{
+    const auto platform = QGuiApplication::platformName();
+    if (platform.contains(QStringLiteral("offscreen")) || platform.contains(QStringLiteral("minimal"))) {
+        std::fprintf(stderr, "已有一个 GridYard 在本机运行\n");
+        return 1;
+    }
+    QQmlApplicationEngine engine;
+    engine.loadFromModule("cqnu.gridyard.client", "InstanceNotice");
+    if (engine.rootObjects().isEmpty()) {
+        std::fprintf(stderr, "已有一个 GridYard 在本机运行\n");
+        return 1;
+    }
+    return QCoreApplication::exec();
+}
+
+// 编号对应的实例名，与配置目录同名
+std::string instanceName(int instance)
+{
+    return instance == 0 ? std::string{"default"} : "instance-" + std::to_string(instance);
+}
+
 }
 
 // 程序主入口，完成启动准备后把窗口生命周期交给组合根
@@ -74,7 +104,7 @@ int main(int argc, char *argv[])
 {
     // 这两行同时是版本声明的读取位置，与工程、README、打包脚本四处对齐
     QCoreApplication::setApplicationName("GridYard");
-    QCoreApplication::setApplicationVersion("1.0.0");
+    QCoreApplication::setApplicationVersion("1.1.0");
 
     // 参数必须先于 QGuiApplication 构造处理：没有显示服务时也要输出版本并退出 0
     bool showVersion = false;
@@ -86,11 +116,17 @@ int main(int argc, char *argv[])
     int instance = 0;
     bool automaticInstance = false;
     bool instanceSpecified = false;
+    bool fixture = false;
     int peerPort = 0;
     std::string_view peerAddress;
     QString launchReport;
     for (int index = 1; index < argc; ++index) {
         const std::string_view arg{argv[index]};
+        // 测试实例标记只供自动拉起使用，刻意不写进用法说明
+        if (arg == "--fixture") {
+            fixture = true;
+            continue;
+        }
         if (arg.starts_with("--connect=")) {
             const auto endpoint = arg.substr(10);
             const auto separator = endpoint.rfind(':');
@@ -141,7 +177,14 @@ int main(int argc, char *argv[])
         std::fprintf(stderr, "启动结果仅用于自动编号\n");
         return 2;
     }
+    // 测试实例标记与自动编号同用：孤立的标记没有意义，也不该被当作普通启动
+    if (fixture && !automaticInstance) {
+        std::fprintf(stderr, "测试实例标记仅用于自动编号\n");
+        return 2;
+    }
     QGuiApplication app{argc, argv};
+    // 控件统一走 Material 外观，与主仓窗口的按钮、输入框和进度条同一形制
+    QQuickStyle::setStyle(QStringLiteral("Material"));
     const InstanceConfig paths{0};
     const auto lockRoot = QString::fromStdString(paths.databasePath().parent_path().parent_path().string())
                           + QStringLiteral("/instance-locks");
@@ -151,12 +194,23 @@ int main(int argc, char *argv[])
         return 1;
     }
     std::unique_ptr<QLockFile> instanceLock;
+    const bool ordinaryInstance = !automaticInstance && instance == 0;
     const int first = automaticInstance ? 1 : instance;
     const int last = automaticInstance ? 9 : instance;
     for (int candidate = first; candidate <= last; ++candidate) {
         auto lock = std::make_unique<QLockFile>(lockRoot + QStringLiteral("/%1.lock").arg(candidate));
         lock->setStaleLockTime(0);
-        if (lock->tryLock(0)) {
+        bool locked = lock->tryLock(0);
+        if (!locked && ordinaryInstance) {
+            // 普通实例等到旧进程退出释放 0 号锁，总时限 5 秒
+            QElapsedTimer retry;
+            retry.start();
+            while (!locked && retry.elapsed() < 5000) {
+                locked = lock->tryLock(250);
+                if (!locked && lock->error() != QLockFile::LockFailedError) break;
+            }
+        }
+        if (locked) {
             instance = candidate;
             instanceLock = std::move(lock);
             break;
@@ -171,11 +225,22 @@ int main(int argc, char *argv[])
         if (automaticInstance) {
             reportLaunch(launchReport, "exhausted\n");
             std::fprintf(stderr, "实例编号已用尽\n");
+            return 1;
         }
-        else std::fprintf(stderr, "实例编号 %d 已被使用\n", instance);
+        if (ordinaryInstance) {
+            // 先留请求再弹窗：已运行实例轮询到请求后把窗口唤到前台
+            InstanceRegistry registry;
+            registry.writeOpenRequest();
+            return showInstanceNotice();
+        }
+        std::fprintf(stderr, "实例编号 %d 已被使用\n", instance);
         return 1;
     }
     app.setProperty("instanceNumber", instance);
+    app.setProperty("fixture", fixture);
+    // 先清过期条目再登记自身，顺序反了会把自己的条目当过期清掉
+    InstanceRegistry registry;
+    registry.pruneExpired();
     QGuiApplication::setWindowIcon(QIcon(":/qt/qml/cqnu/gridyard/client/icons/gridyard.png"));
 
     AppController *controller = AppController::singleton();
@@ -185,6 +250,16 @@ int main(int argc, char *argv[])
         AppController::shutdown();
         return -1;
     }
+    RegistryEntry entry;
+    entry.instance = instance;
+    entry.pid = InstanceRegistry::currentPid();
+    entry.procStart = InstanceRegistry::processStart(entry.pid);
+    entry.bootId = InstanceRegistry::currentBootId();
+    entry.name = instanceName(instance);
+    entry.port = controller->boundPort();
+    entry.startedAt = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::system_clock::now().time_since_epoch()).count();
+    registry.writeEntry(entry);
     reportLaunch(launchReport, "ok\n");
 
     if (!peerAddress.empty()) {
@@ -194,5 +269,9 @@ int main(int argc, char *argv[])
     const int exitCode = app.exec();
     // 先拆组合根再让应用对象析构，退出顺序与启动顺序相反
     AppController::shutdown();
+    // 关闭开发者模式触发的重启：锁已随 main 返回释放，新进程靠 5 秒重试接上
+    const bool restart = AppController::takeRestartRequest();
+    registry.removeEntry(instance);
+    if (restart) QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
     return exitCode;
 }

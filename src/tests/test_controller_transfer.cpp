@@ -13,6 +13,7 @@
 #include "TransferService.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -148,6 +149,15 @@ int main(int argc, char *argv[])
         qputenv("XDG_CONFIG_HOME", (home.path() + "/config").toUtf8());
         qputenv("XDG_DATA_HOME", (home.path() + "/data").toUtf8());
         qputenv("XDG_STATE_HOME", (home.path() + "/state").toUtf8());
+        qputenv("XDG_RUNTIME_DIR", (home.path() + "/runtime").toUtf8());
+        qputenv("XDG_CACHE_HOME", (home.path() + "/cache").toUtf8());
+        QDir{}.mkpath(home.path() + "/runtime");
+        // 接收子进程稍后会保存开关，先落盘关闭，避免触发关闭模式的终止与重启
+        QDir{}.mkpath(home.path() + "/config/GridYard/instance-2");
+        QFile seed{home.path() + "/config/GridYard/instance-2/settings.conf"};
+        if (!seed.open(QIODevice::WriteOnly)) return 1;
+        seed.write("developer=0\n");
+        seed.close();
         qputenv("QT_QPA_PLATFORM", "offscreen");
         qputenv("QT_QUICK_BACKEND", "software");
     }

@@ -41,20 +41,33 @@ int main()
     CHECK(first.logPath() != second.logPath());
     CHECK(first.receivePath() != second.receivePath());
     CHECK(first.databasePath() != second.databasePath());
-    CHECK(!first.developerEnabled());
+    CHECK(first.developerEnabled());
     CHECK(first.saveDeveloperEnabled(true));
     CHECK(InstanceConfig{1}.developerEnabled());
-    CHECK(!second.developerEnabled());
+    CHECK(second.developerEnabled());
     CHECK(first.saveDeveloperEnabled(false));
     CHECK(!InstanceConfig{1}.developerEnabled());
     const auto customReceive = std::filesystem::path{root} / "custom receive";
     CHECK(first.saveSettings(true, customReceive));
     CHECK(InstanceConfig{1}.receivePath() == customReceive);
     CHECK(InstanceConfig{1}.developerEnabled());
+    // 保存后首行必须是显式值，读盘不再依赖缺省
+    {
+        std::ifstream file{first.configPath()};
+        std::string line;
+        CHECK(static_cast<bool>(std::getline(file, line)));
+        CHECK(line == "developer=1");
+    }
     CHECK(second.receivePath() != customReceive);
     CHECK(first.saveDeveloperEnabled(false));
     CHECK(InstanceConfig{1}.receivePath() == customReceive);
     CHECK(!InstanceConfig{1}.developerEnabled());
+    {
+        std::ifstream file{first.configPath()};
+        std::string line;
+        CHECK(static_cast<bool>(std::getline(file, line)));
+        CHECK(line == "developer=0");
+    }
     CHECK(!first.saveSettings(true, "relative"));
     CHECK(!first.saveSettings(true, std::filesystem::path{std::string(root) + "/bad\npath"}));
     CHECK(InstanceConfig{1}.receivePath() == customReceive);
@@ -71,7 +84,7 @@ int main()
     CHECK(!inaccessible.saveDeveloperEnabled(true));
     CHECK(!inaccessible.saveSettings(true, customReceive));
     CHECK(inaccessible.receivePath() != customReceive);
-    CHECK(!inaccessible.developerEnabled());
+    CHECK(inaccessible.developerEnabled());
     {
         std::ifstream file{blockedConfig};
         std::string content;
