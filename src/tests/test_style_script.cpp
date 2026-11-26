@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   风格守卫脚本的正负例
 *
-* 四条防线各自构造违规样本，确认脚本能定位到文件与行；再用合规样本
+* 各条防线各自构造违规样本，确认脚本能定位到文件与行；再用合规样本
 * 确认不会误报：普通常量宏、带 #pragma once 的局部 #ifndef 默认值、
 * 延伸到文件尾的特性条件块、前置 pragma 或前置 include 的文件头、
 * 条件编译、字符串里的标签文字、文件头里的变更说明引用都要放行，
@@ -157,6 +157,14 @@ private slots:
     void wrappedHeaderTextPasses();
     // 不同注释块与版本条目中的真实小标题被拦下
     void headerSectionContextFails();
+    // QML 合规样本通过：输入处理器、property var 与 let/const
+    void qmlStyleCleanSamplePasses();
+    // QML 里出现 MouseArea 被拦下
+    void qmlMouseAreaFails();
+    // QML property 名以下划线开头被拦下
+    void qmlPrivatePropertyFails();
+    // JavaScript 用 var 声明变量被拦下，property var 放行
+    void qmlVarStatementFails();
 };
 
 void StyleScriptTest::cleanSamplePasses()
@@ -743,6 +751,81 @@ void StyleScriptTest::headerSectionContextFails()
         QString output;
         const int exitCode = runScript(sandbox.path(), &output);
         QVERIFY2(exitCode == 1 && output.contains(QStringLiteral("Change Log")), qPrintable(output));
+    }
+}
+
+void StyleScriptTest::qmlStyleCleanSamplePasses()
+{
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/View.qml"),
+                        QStringLiteral("import QtQuick\n"
+                                       "\n"
+                                       "Item {\n"
+                                       "    property var rows: []\n"
+                                       "    required property string title\n"
+                                       "    function count(): int {\n"
+                                       "        let total = 0\n"
+                                       "        for (const row of rows) total += row\n"
+                                       "        return total\n"
+                                       "    }\n"
+                                       "    TapHandler { onTapped: console.log(title) }\n"
+                                       "}\n")));
+
+    QString output;
+    QCOMPARE(runScript(sandbox.path(), &output), 0);
+}
+
+void StyleScriptTest::qmlMouseAreaFails()
+{
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/View.qml"),
+                        QStringLiteral("import QtQuick\n"
+                                       "\n"
+                                       "Item {\n"
+                                       "    MouseArea { anchors.fill: parent }\n"
+                                       "}\n")));
+
+    QString output;
+    QCOMPARE(runScript(sandbox.path(), &output), 1);
+    QVERIFY(output.contains(QStringLiteral("MouseArea")));
+}
+
+void StyleScriptTest::qmlPrivatePropertyFails()
+{
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/View.qml"),
+                        QStringLiteral("import QtQuick\n"
+                                       "\n"
+                                       "Item {\n"
+                                       "    property string _hint: \"\"\n"
+                                       "    readonly property bool _dirty: false\n"
+                                       "}\n")));
+
+    QString output;
+    QCOMPARE(runScript(sandbox.path(), &output), 1);
+    QVERIFY(output.contains(QStringLiteral("下划线")));
+}
+
+void StyleScriptTest::qmlVarStatementFails()
+{
+    // property var 是类型声明，必须放行；真正的 var 变量声明要拦下
+    const QStringList samples{
+        QStringLiteral("Item {\n    function f() { var count = 1; return count }\n}\n"),
+        QStringLiteral("Item {\n    function f() { for (var i = 0; i < 2; i++) {} }\n}\n"),
+        QStringLiteral("Item {\n    property var rows: []\n    function f() { var total = rows.length }\n}\n"),
+    };
+    for (const QString &sample : samples) {
+        QTemporaryDir sandbox;
+        QVERIFY(sandbox.isValid());
+        QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/View.qml"), sample));
+
+        QString output;
+        const int exitCode = runScript(sandbox.path(), &output);
+        QVERIFY2(exitCode == 1, qPrintable(QStringLiteral("未被拦下：%1 → %2").arg(sample, output)));
+        QVERIFY(output.contains(QStringLiteral("var")));
     }
 }
 

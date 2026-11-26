@@ -6,7 +6,7 @@
 * @brief   选中会话页
 *
 * 顶部展示会话标题、副行与历史入口，中部承载当前会话的文件任务卡，
-* 底部沿用主仓附件区：加号选择文件、待发送文件名与发送动作。
+* 底部沿用附件区既有布局：加号选择文件、待发送文件名与发送动作。
 * 数据一律经控制器属性读取，操作以信号或控制器意图上报。
 */
 
@@ -105,7 +105,7 @@ Frame {
                     }
                 }
 
-                // 历史入口：白底圆形图标按钮，边框与悬停底色沿用主仓形制
+                // 历史入口：白底圆形图标按钮，边框与悬停底色沿用既有形制
                 ToolButton {
                     id: historyButton
                     objectName: "sessionHistoryButton"
@@ -153,7 +153,7 @@ Frame {
                 clip: true
                 contentHeight: taskColumn.implicitHeight
 
-                // 卡片宽度与靠右位置取自主仓时间线的侧向排列公式
+                // 卡片宽度与靠右位置取自时间线的侧向排列公式
                 ColumnLayout {
                     id: taskColumn
                     width: Math.min(taskArea.width * 0.86,

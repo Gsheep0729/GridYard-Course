@@ -78,6 +78,9 @@ AppController::AppController(QObject *parent)
 {
     openHistory();
     _developerEnabled = _config->developerEnabled();
+    // 草稿从已保存值起步，打开设置前不会误报未保存修改
+    _settingsDraftPath = receiveRootPath();
+    _settingsDraftDeveloper = _developerEnabled;
     std::error_code ec;
     std::filesystem::create_directories(_config->receivePath(), ec);
     _transfer = std::make_unique<TransferService>(static_cast<std::uint16_t>(35100 + _instance * 10),
@@ -586,8 +589,21 @@ QString AppController::settingsDraftPath() const { return _settingsDraftPath; }
 // 把路径草稿转换为目录选择器地址
 QUrl AppController::settingsDraftFolder() const { return QUrl::fromLocalFile(_settingsDraftPath); }
 
-// 设置页打开时从已保存路径开始编辑
-void AppController::beginSettings() { setSettingsDraftPath(receiveRootPath()); }
+// 返回设置页的开发者开关草稿
+bool AppController::settingsDraftDeveloper() const { return _settingsDraftDeveloper; }
+
+// 草稿与已保存值不一致即为有未保存修改
+bool AppController::settingsModified() const
+{
+    return _settingsDraftPath != receiveRootPath() || _settingsDraftDeveloper != _developerEnabled;
+}
+
+// 设置页打开时从已保存值开始编辑
+void AppController::beginSettings()
+{
+    setSettingsDraftPath(receiveRootPath());
+    setSettingsDraftDeveloper(_developerEnabled);
+}
 
 // 更新草稿并通知绑定
 void AppController::setSettingsDraftPath(const QString &path)
@@ -595,6 +611,16 @@ void AppController::setSettingsDraftPath(const QString &path)
     if (_settingsDraftPath == path) return;
     _settingsDraftPath = path;
     emit settingsDraftPathChanged();
+    emit settingsModifiedChanged();
+}
+
+// 更新开发者开关草稿并通知绑定
+void AppController::setSettingsDraftDeveloper(bool enabled)
+{
+    if (_settingsDraftDeveloper == enabled) return;
+    _settingsDraftDeveloper = enabled;
+    emit settingsDraftDeveloperChanged();
+    emit settingsModifiedChanged();
 }
 
 // 仅接受本地目录选择结果
@@ -630,10 +656,16 @@ QString AppController::saveSettings(bool enabled, const QString &path)
     _receiveDesk->refresh();
     _transfer->setDirectory(_config->receivePath());
     _developerEnabled = enabled;
+    // 落盘后草稿回到已保存值，未保存标记随之归零
+    _settingsDraftPath = receiveRootPath();
+    _settingsDraftDeveloper = _developerEnabled;
     emit receiveRootPathChanged();
     emit receiveStatusChanged();
     emit resourcePathsChanged();
     emit developerEnabledChanged();
+    emit settingsDraftPathChanged();
+    emit settingsDraftDeveloperChanged();
+    emit settingsModifiedChanged();
     if (closingDeveloper) {
         // 开关已落盘，接着终止子实例；重启排到设置弹窗收尾之后
         stopChildInstances();

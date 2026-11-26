@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   传输任务卡片
 *
-* 沿主仓任务卡的尺寸、成对状态徽标、进度条与取消动作，数据改为课程控制器
+* 沿用任务卡既有的尺寸、成对状态徽标、进度条与取消动作，数据改为课程控制器
 * 发布的当前会话属性。取消与移除只上抛信号，不在这里直调业务接口。
 */
 
@@ -46,7 +46,7 @@ Frame {
                                        || phase === "rejected" || phase === "cancelled"
 
     implicitHeight: contentColumn.implicitHeight + Style.Space.md * 2
-    height: implicitHeight
+    Layout.preferredHeight: implicitHeight
 
     // 阶段色：等待用警告色，在途用主色，完成用成功色，失败族用错误色
     function statusColor(): color {

@@ -72,7 +72,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: Style.Space.lg
         Layout.rightMargin: Style.Space.lg
-        height: 1
+        Layout.preferredHeight: 1
         color: Style.Color.border
     }
 }

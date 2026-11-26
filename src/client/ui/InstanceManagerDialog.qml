@@ -30,12 +30,12 @@ Dialog {
     padding: 0
 
     // 页内反馈：操作结果或失败原因
-    property string _hint: ""
+    property string hintText: ""
     // 等待确认删除的编号，-1 表示没有
-    property int _pendingRemove: -1
+    property int pendingRemoveInstance: -1
 
     onAboutToShow: {
-        _hint = ""
+        hintText = ""
         AppController.refreshInstanceList()
     }
 
@@ -61,8 +61,8 @@ Dialog {
             Layout.rightMargin: Style.Space.lg
             Layout.topMargin: Style.Space.md
             visible: text.length > 0
-            text: instanceManagerDialog._hint.length > 0
-                  ? instanceManagerDialog._hint
+            text: instanceManagerDialog.hintText.length > 0
+                  ? instanceManagerDialog.hintText
                   : AppController.instanceLimitReason
             color: Style.Color.warning
             font.pixelSize: Style.Type.caption
@@ -136,7 +136,7 @@ Dialog {
                         enabled: !instanceRow.modelData.running
                         onClicked: {
                             const error = AppController.reopenInstance(instanceRow.modelData.instance)
-                            instanceManagerDialog._hint = error
+                            instanceManagerDialog.hintText = error
                         }
                     }
 
@@ -146,7 +146,7 @@ Dialog {
                         text: qsTr("删除")
                         enabled: !instanceRow.modelData.running
                         onClicked: {
-                            instanceManagerDialog._pendingRemove = instanceRow.modelData.instance
+                            instanceManagerDialog.pendingRemoveInstance = instanceRow.modelData.instance
                             removeConfirm.open()
                         }
                     }
@@ -203,7 +203,7 @@ Dialog {
             objectName: "instanceRemoveConfirmText"
             width: removeConfirm.availableWidth
             text: qsTr("将删除实例 #%1 的数据库、设置、日志与接收目录，操作不可撤销。")
-                  .arg(instanceManagerDialog._pendingRemove)
+                  .arg(instanceManagerDialog.pendingRemoveInstance)
             wrapMode: Text.Wrap
             color: Style.Color.textMain
         }
@@ -213,9 +213,9 @@ Dialog {
                 objectName: "instanceRemoveConfirmButton"
                 text: qsTr("删除")
                 onClicked: {
-                    instanceManagerDialog._hint =
-                        AppController.removeInstance(instanceManagerDialog._pendingRemove)
-                    instanceManagerDialog._pendingRemove = -1
+                    instanceManagerDialog.hintText =
+                        AppController.removeInstance(instanceManagerDialog.pendingRemoveInstance)
+                    instanceManagerDialog.pendingRemoveInstance = -1
                     removeConfirm.close()
                 }
             }
@@ -224,7 +224,7 @@ Dialog {
                 objectName: "instanceRemoveCancelButton"
                 text: qsTr("取消")
                 onClicked: {
-                    instanceManagerDialog._pendingRemove = -1
+                    instanceManagerDialog.pendingRemoveInstance = -1
                     removeConfirm.close()
                 }
             }

@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   偏好设置对话框
 *
-* 沿用主仓居中弹窗、上方本机信息页头、中部滚动卡片区与固定页脚。
+* 沿用居中弹窗、上方本机信息页头、中部滚动卡片区与固定页脚的既有形态。
 * 课程版保留「存储与接收」与「开发者模式」两张卡，字段全部经控制器
 * 既有接口读写，页脚保存失败时在页内给出原因。
 */
@@ -32,17 +32,7 @@ Dialog {
     padding: 0
 
     // 页内反馈：保存失败原因或启动实例的结果
-    property string _hint: ""
-    // 接收路径草稿，与控制器同步
-    property string _draftPath: AppController.settingsDraftPath
-    // 开发者开关草稿
-    property bool _draftDeveloper: AppController.developerEnabled
-    // 打开时的已保存值，脏标记以它为基线
-    property string _savedPath: ""
-    property bool _savedDeveloper: false
-
-    readonly property bool _isDirty: _draftPath !== _savedPath
-                                     || _draftDeveloper !== _savedDeveloper
+    property string hintText: ""
     readonly property int kEnterDuration: 200
 
     enter: Transition {
@@ -55,14 +45,13 @@ Dialog {
         }
     }
 
-    // 打开时从控制器恢复已保存值，取消操作不残留上次编辑
+    // 打开时从控制器恢复草稿；输入框与开关每次重开都把绑定挂回去
     onAboutToShow: {
         AppController.beginSettings()
-        _draftPath = AppController.settingsDraftPath
-        _draftDeveloper = AppController.developerEnabled
-        _savedPath = _draftPath
-        _savedDeveloper = _draftDeveloper
-        _hint = ""
+        // 控件自身写入会打断此前的绑定，按规范窄例外用 Qt.binding 重挂
+        receivePathField.text = Qt.binding(function () { return AppController.settingsDraftPath })
+        developerSwitch.checked = Qt.binding(function () { return AppController.settingsDraftDeveloper })
+        hintText = ""
         receiveStatusCard.refreshHint = ""
         AppController.refreshReceiveDirectory()
     }
@@ -190,14 +179,13 @@ Dialog {
                             id: receivePathField
                             objectName: "receivePathInput"
                             Layout.fillWidth: true
-                            text: settingsDialog._draftPath
+                            text: AppController.settingsDraftPath
                             placeholderText: ""
                             selectByMouse: true
                             font.pixelSize: Style.Type.body
                             onTextEdited: {
-                                settingsDialog._draftPath = text
-                                receiveStatusCard.refreshHint = ""
                                 AppController.setSettingsDraftPath(text)
+                                receiveStatusCard.refreshHint = ""
                             }
 
                             background: Rectangle {
@@ -269,7 +257,7 @@ Dialog {
 
                     Rectangle {
                         Layout.fillWidth: true
-                        height: 1
+                        Layout.preferredHeight: 1
                         color: Style.Color.borderSoft
                     }
 
@@ -336,31 +324,32 @@ Dialog {
                         AppSwitch {
                             id: developerSwitch
                             objectName: "developerSwitch"
-                            checked: settingsDialog._draftDeveloper
+                            checked: AppController.settingsDraftDeveloper
                             Accessible.name: qsTr("启用开发者模式")
-                            onToggled: settingsDialog._draftDeveloper = checked
+                            onToggled: AppController.setSettingsDraftDeveloper(checked)
                         }
                     }
 
                     Rectangle {
                         Layout.fillWidth: true
-                        height: 1
+                        Layout.preferredHeight: 1
                         color: Style.Color.borderSoft
-                        visible: settingsDialog._draftDeveloper
+                        visible: AppController.settingsDraftDeveloper
                     }
 
                     Button {
                         objectName: "launchDeveloperButton"
                         Material.elevation: 0
-                        visible: settingsDialog._draftDeveloper
+                        visible: AppController.settingsDraftDeveloper
                         text: qsTr("启动新实例")
                         onClicked: {
-                            const error = AppController.saveDeveloperEnabled(true)
+                            const error = AppController.saveSettings(true,
+                                                                    AppController.settingsDraftPath)
                             if (error.length > 0) {
-                                settingsDialog._hint = error
+                                settingsDialog.hintText = error
                                 return
                             }
-                            settingsDialog._hint = AppController.launchDeveloperInstance()
+                            settingsDialog.hintText = AppController.launchDeveloperInstance()
                         }
                     }
 
@@ -383,7 +372,7 @@ Dialog {
                             Material.elevation: 0
                             text: qsTr("清空缓存")
                             onClicked: {
-                                settingsDialog._hint = AppController.clearCache(clearStoppedCheck.checked)
+                                settingsDialog.hintText = AppController.clearCache(clearStoppedCheck.checked)
                             }
                         }
                     }
@@ -391,7 +380,7 @@ Dialog {
                     Button {
                         objectName: "instanceManagerButton"
                         Material.elevation: 0
-                        visible: settingsDialog._draftDeveloper
+                        visible: AppController.settingsDraftDeveloper
                         text: qsTr("实例管理")
                         onClicked: settingsDialog.instanceManagerRequested()
                     }
@@ -450,13 +439,13 @@ Dialog {
             Label {
                 objectName: "settingsHintLabel"
                 Layout.fillWidth: true
-                text: settingsDialog._hint.length > 0
-                      ? settingsDialog._hint
-                      : (settingsDialog._isDirty ? qsTr("修改尚未应用") : qsTr("设置已是最新"))
-                color: settingsDialog._hint.length > 0 || settingsDialog._isDirty
+                text: settingsDialog.hintText.length > 0
+                      ? settingsDialog.hintText
+                      : (AppController.settingsModified ? qsTr("修改尚未应用") : qsTr("设置已是最新"))
+                color: settingsDialog.hintText.length > 0 || AppController.settingsModified
                        ? Style.Color.warning : Style.Color.textWeakStrong
                 font.pixelSize: Style.Type.body
-                font.bold: settingsDialog._isDirty
+                font.bold: AppController.settingsModified
 
                 Behavior on color {
                     ColorAnimation {
@@ -478,17 +467,15 @@ Dialog {
                 Material.elevation: 0
                 text: qsTr("保存更改")
                 highlighted: true
-                enabled: settingsDialog._isDirty
+                enabled: AppController.settingsModified
                 onClicked: {
-                    const error = AppController.saveSettings(settingsDialog._draftDeveloper,
-                                                             settingsDialog._draftPath)
+                    const error = AppController.saveSettings(AppController.settingsDraftDeveloper,
+                                                             AppController.settingsDraftPath)
                     if (error.length > 0) {
-                        settingsDialog._hint = error
+                        settingsDialog.hintText = error
                         return
                     }
-                    settingsDialog._hint = ""
-                    settingsDialog._savedPath = settingsDialog._draftPath
-                    settingsDialog._savedDeveloper = settingsDialog._draftDeveloper
+                    settingsDialog.hintText = ""
                     settingsDialog.accept()
                 }
             }
@@ -505,13 +492,13 @@ Dialog {
         currentFolder: AppController.settingsDraftFolder
         onAccepted: {
             AppController.setSettingsDraftFolder(selectedFolder)
-            settingsDialog._draftPath = AppController.settingsDraftPath
-            receivePathField.text = settingsDialog._draftPath
+            // 选目录后把输入框重新挂回草稿路径，恢复被输入打断的绑定
+            receivePathField.text = Qt.binding(function () { return AppController.settingsDraftPath })
         }
     }
 
     Connections {
         target: AppController
-        function onDeveloperLaunchResult(message) { settingsDialog._hint = message }
+        function onDeveloperLaunchResult(message) { settingsDialog.hintText = message }
     }
 }

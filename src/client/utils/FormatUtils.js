@@ -5,8 +5,10 @@
 * @author  GridYard Team
 * @brief   界面展示格式化工具
 *
-* 体积与时间按主仓同一档式输出，供任务卡与列表复用。
+* 体积与时间按既有同一档式输出，供任务卡与列表复用。
 */
+
+.pragma library
 
 // 字节数转可读体积，入参缺失时返回占位符
 function formatBytes(bytes) {

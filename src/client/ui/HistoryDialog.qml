@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   按会话标识查询历史
 *
-* 沿用主仓历史弹窗的外壳、页眉与内边距，查询结果由控制器信号回填。
+* 沿用历史弹窗既有的外壳、页眉与内边距，查询结果由控制器信号回填。
 * 会话标识可在打开时预填当前会话，也可手动输入。
 */
 
@@ -31,10 +31,10 @@ Dialog {
     // 打开时预填的会话标识，空串表示由用户输入
     property string presetSession: ""
     // 查询结果文字
-    property string _result: ""
+    property string queryResult: ""
 
     onAboutToShow: {
-        _result = ""
+        queryResult = ""
         sessionField.text = presetSession
     }
 
@@ -85,7 +85,7 @@ Dialog {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: historyResultLabel.implicitHeight + Style.Space.md * 2
-            visible: historyDialog._result.length > 0
+            visible: historyDialog.queryResult.length > 0
             color: Style.Color.surfaceSoft
             radius: Style.Radius.sm
             border.color: Style.Color.border
@@ -96,7 +96,7 @@ Dialog {
                 objectName: "historyResultLabel"
                 anchors.fill: parent
                 anchors.margins: Style.Space.md
-                text: historyDialog._result
+                text: historyDialog.queryResult
                 color: Style.Color.textSecondary
                 font.pixelSize: Style.Type.body
                 wrapMode: Text.WrapAnywhere
@@ -107,17 +107,17 @@ Dialog {
     // 提交查询，结果由控制器信号返回
     function query(): void {
         if (sessionField.text.trim().length === 0) {
-            historyDialog._result = qsTr("请输入会话标识。")
+            historyDialog.queryResult = qsTr("请输入会话标识。")
             return
         }
-        historyDialog._result = qsTr("正在查询…")
+        historyDialog.queryResult = qsTr("正在查询…")
         AppController.queryHistory(sessionField.text.trim())
     }
 
     Connections {
         target: AppController
         function onHistoryQueryResult(message) {
-            historyDialog._result = message
+            historyDialog.queryResult = message
         }
     }
 }

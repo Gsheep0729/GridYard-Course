@@ -28,12 +28,12 @@ Dialog {
     bottomPadding: Style.Space.lg
 
     // 行内错误：地址或端口不合法时的原因
-    property string _manualError: ""
+    property string manualError: ""
 
     signal deviceAdded()
 
     onAboutToShow: {
-        _manualError = ""
+        manualError = ""
         manualHostField.text = ""
         manualPortSpin.value = 35100
         manualHostField.forceActiveFocus()
@@ -113,7 +113,7 @@ Dialog {
                     // C 区域无千分位，端口不显示逗号分组
                     locale: Qt.locale("C")
                     Accessible.name: qsTr("端口")
-                    onValueModified: addDeviceDialog._manualError = ""
+                    onValueModified: addDeviceDialog.manualError = ""
                 }
             }
         }
@@ -121,8 +121,8 @@ Dialog {
         Label {
             objectName: "addManualErrorText"
             Layout.fillWidth: true
-            visible: addDeviceDialog._manualError.length > 0
-            text: addDeviceDialog._manualError
+            visible: addDeviceDialog.manualError.length > 0
+            text: addDeviceDialog.manualError
             color: Style.Color.error
             font.pixelSize: 12
             wrapMode: Text.Wrap
@@ -147,10 +147,10 @@ Dialog {
     function submit(): void {
         const error = AppController.addDevice(manualHostField.text, manualPortSpin.value)
         if (error.length > 0) {
-            addDeviceDialog._manualError = error
+            addDeviceDialog.manualError = error
             return
         }
-        addDeviceDialog._manualError = ""
+        addDeviceDialog.manualError = ""
         addDeviceDialog.close()
         addDeviceDialog.deviceAdded()
     }

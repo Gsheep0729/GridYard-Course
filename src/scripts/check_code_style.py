@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""课程版源码风格守卫：覆盖四条可自动判定的红线。
+"""课程版源码风格守卫：覆盖七条可自动判定的红线。
 
 1. 客户端源码不得引入 Qt 网络类符号（网络由 Asio 承担）；
 2. 文件头之外的注释不得出现 @brief/@param/@return 等类内 Doxygen 标签；
 3. 头文件必须写 #pragma once；缺 pragma once 时，整文件被同名宏卫哨
    包住也算违规（已有 pragma once 时不再判卫哨，理由见下）；
-4. 文件头不得残留 Change Log 段（逐版变更写在根目录 CHANGELOG.md）。
+4. 文件头不得残留 Change Log 段（逐版变更写在根目录 CHANGELOG.md）；
+5. QML/JS 不得出现 MouseArea，交互统一用 TapHandler 等输入处理器；
+6. QML property 名必须以小写字母开头，不得以下划线开头；
+7. QML/JS 的 JavaScript 变量只允许 let 与 const，property var 是类型
+   声明而非变量，不在此列。
 
 判定前先把每一行拆成「代码」与「注释」两部分：注释里出现的类名不算引用，
 字符串里的文字不算注释，因此引号与注释两侧都不会互相误判。`#if 0` 区域内
@@ -66,6 +70,12 @@ RE_CHANGE_LOG_SECTION = re.compile(r"(?i)^\s*(?:\*+|//)?\s*(?:change\s*log|变�
 RE_VERSION_ENTRY = re.compile(r"(?i)^\[?\s*v?\d+(?:\.\d+)+\b")
 # 文件头允许被前置的包含指令包住，只用于定位注释块
 RE_INCLUDE = re.compile(r"^\s*#\s*include\b")
+# 课程要求 QML 禁用 MouseArea，统一用 TapHandler/DragHandler/HoverHandler
+RE_MOUSE_AREA = re.compile(r"\bMouseArea\b")
+# QML property 名必须小写字母开头，下划线开头不合规
+RE_PRIVATE_PROPERTY = re.compile(r"\bproperty\s+[A-Za-z_][\w.]*\s+(_[A-Za-z_]\w*)")
+# JavaScript 变量声明只认 let/const；property var 是类型，不是变量声明
+RE_VAR_STATEMENT = re.compile(r"\bvar\s+[A-Za-z_$]")
 
 
 def lex_line(line: str, in_block_comment: bool):
@@ -323,6 +333,23 @@ def header_end_line(text: str) -> int:
     return 0
 
 
+def check_qml_script(relative: Path, code_lines: list) -> list:
+    """QML/JS 专属规则：禁 MouseArea、property 下划线、非 property var 的 var"""
+    errors = []
+    for number, code in enumerate(code_lines, 1):
+        if RE_MOUSE_AREA.search(code):
+            errors.append(
+                f"{relative}:{number}: 使用 MouseArea，改用 TapHandler 等输入处理器: {code.strip()}"
+            )
+        for match in RE_PRIVATE_PROPERTY.finditer(code):
+            errors.append(f"{relative}:{number}: property 名不得以下划线开头: {match.group(0).strip()}")
+        if "property var" not in code and RE_VAR_STATEMENT.search(code):
+            errors.append(
+                f"{relative}:{number}: JavaScript 变量应使用 let 或 const，禁用 var: {code.strip()}"
+            )
+    return errors
+
+
 def check_file(path: Path, root: Path) -> list:
     """扫描单个文件，返回违规描述列表"""
     errors = []
@@ -358,6 +385,9 @@ def check_file(path: Path, root: Path) -> list:
         if RE_DOXYGEN_TAG.search(comment) or RE_DOXYGEN_TAG.search(stray):
             detail = (comment.strip() or stray)
             errors.append(f"{relative}:{number}: 类内出现 Doxygen 标签，改用 // 说明: {detail}")
+
+    if path.suffix in {".qml", ".js"}:
+        errors.extend(check_qml_script(relative, code_lines))
 
     return errors
 

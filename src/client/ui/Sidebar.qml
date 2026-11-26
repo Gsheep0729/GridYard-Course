@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   左侧工具栏与设备列表
 *
-* 工具栏沿用主仓的头像、本机名与底部菜单几何；中栏是手动添加的设备列表。
+* 工具栏沿用既有的头像、本机名与底部菜单几何；中栏是手动添加的设备列表。
 * 设备选择、添加入口、设置与历史查询都以信号上抛，由主窗口装配。
 */
 
@@ -124,12 +124,10 @@ Rectangle {
             border.color: menuBtn.activeFocus ? Style.Color.primary : Style.Color.transparent
             border.width: menuBtn.activeFocus ? 1.5 : 0
 
-            property bool _hovered: false
-            property bool _pressed: false
-
-            color: _pressed
+            // 按压与悬停状态直接取自输入处理器，不再回写本地属性
+            color: menuTap.pressed
                    ? Style.Color.menubarClicked
-                   : (_hovered ? Style.Color.menubarSelect : Style.Color.surfaceLeft)
+                   : (menuHover.hovered ? Style.Color.menubarSelect : Style.Color.surfaceLeft)
 
             Behavior on color { ColorAnimation { duration: Style.Motion.base } }
 
@@ -168,16 +166,11 @@ Rectangle {
             }
 
             HoverHandler {
-                onHoveredChanged: {
-                    menuBtn._hovered = hovered
-                    if (!hovered) {
-                        menuBtn._pressed = false
-                    }
-                }
+                id: menuHover
             }
 
             TapHandler {
-                onPressedChanged: menuBtn._pressed = pressed
+                id: menuTap
                 onTapped: menuPopup.open()
             }
         }

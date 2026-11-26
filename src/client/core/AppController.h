@@ -65,6 +65,8 @@ private:
     Q_PROPERTY(QString receiveStatus READ receiveStatus NOTIFY receiveStatusChanged)
     Q_PROPERTY(QString settingsDraftPath READ settingsDraftPath NOTIFY settingsDraftPathChanged)
     Q_PROPERTY(QUrl settingsDraftFolder READ settingsDraftFolder NOTIFY settingsDraftPathChanged)
+    Q_PROPERTY(bool settingsDraftDeveloper READ settingsDraftDeveloper NOTIFY settingsDraftDeveloperChanged)
+    Q_PROPERTY(bool settingsModified READ settingsModified NOTIFY settingsModifiedChanged)
     Q_PROPERTY(int instanceNumber READ instanceNumber NOTIFY instanceNumberChanged)
     Q_PROPERTY(QString networkStatus READ networkStatus NOTIFY networkStatusChanged)
     Q_PROPERTY(bool developerEnabled READ developerEnabled NOTIFY developerEnabledChanged)
@@ -184,12 +186,18 @@ public:
     QString settingsDraftPath() const;
     // 将设置页路径转换为目录选择器使用的地址
     QUrl settingsDraftFolder() const;
+    // 返回设置页里的开发者开关草稿
+    bool settingsDraftDeveloper() const;
+    // 草稿与已保存值是否不同，驱动保存按钮与未保存提示
+    bool settingsModified() const;
     // 打开设置时恢复已保存路径
     Q_INVOKABLE void beginSettings();
     // 修改设置页路径草稿
     Q_INVOKABLE void setSettingsDraftPath(const QString &path);
     // 从目录选择器更新路径草稿
     Q_INVOKABLE void setSettingsDraftFolder(const QUrl &folder);
+    // 修改设置页开发者开关草稿
+    Q_INVOKABLE void setSettingsDraftDeveloper(bool enabled);
     // 保存设置，失败时返回错误文字
     Q_INVOKABLE QString saveDeveloperEnabled(bool enabled);
     // 保存接收路径与开发者开关
@@ -265,6 +273,8 @@ signals:
     void receiveRootPathChanged();
     void receiveStatusChanged();
     void settingsDraftPathChanged();
+    void settingsDraftDeveloperChanged();
+    void settingsModifiedChanged();
     void instanceNumberChanged();
     void networkStatusChanged();
     void developerEnabledChanged();
@@ -326,6 +336,7 @@ private:
     QString _historyWarning;  // 最近存储故障
     std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
     QString _settingsDraftPath;  // 设置页未保存的接收路径
+    bool _settingsDraftDeveloper{false};  // 设置页未保存的开发者开关
     TransferProgress _progress;  // 当前会话的字节与终态
     QString _transferName;  // 当前或最近任务文件名
     QString _transferSession;  // 当前或最近会话标识

@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   手动设备列表
 *
-* 顶部搜索位、中间的设备卡列表与底部固定添加入口沿用主仓设备列表的
+* 顶部搜索位、中间的设备卡列表与底部固定添加入口沿用设备列表既有的
 * 尺寸与样式。条目只来自本进程内手动添加的端点，搜索只筛这些条目。
 */
 
@@ -21,23 +21,36 @@ Rectangle {
     id: peerListView
 
     readonly property int kDeviceCardHeight: 68
-    readonly property string _searchKeyword: searchInput.text.trim().toLowerCase()
-    readonly property bool _searchActive: _searchKeyword.length > 0
-    // 搜索只做本地过滤，不触发任何网络查询
-    readonly property var _matches: function(entry) {
-        if (!_searchActive) return true
-        return String(entry.name).toLowerCase().indexOf(_searchKeyword) >= 0
-            || String(entry.address).toLowerCase().indexOf(_searchKeyword) >= 0
-            || String(entry.port).indexOf(_searchKeyword) >= 0
-    }
+    readonly property string searchKeyword: searchInput.text.trim().toLowerCase()
+    readonly property bool searchActive: searchKeyword.length > 0
     // 两段顺序拼接成单一模型，段字段供 ListView 分组
-    readonly property var _rows: {
+    readonly property var filteredRows: rebuildRows()
+    // 分段标题的台数：本机段取命中数，手填段在非搜索态保持总数
+    readonly property int localRowCount: {
+        let count = 0
+        for (let index = 0; index < filteredRows.length; index++) {
+            if (filteredRows[index].section === "local") count++
+        }
+        return count
+    }
+    readonly property int manualRowCount: filteredRows.length - localRowCount
+
+    // 搜索只做本地过滤，不触发任何网络查询
+    function matchesEntry(entry: var): bool {
+        if (!searchActive) return true
+        return String(entry.name).toLowerCase().indexOf(searchKeyword) >= 0
+            || String(entry.address).toLowerCase().indexOf(searchKeyword) >= 0
+            || String(entry.port).indexOf(searchKeyword) >= 0
+    }
+
+    // 按搜索词与开发者开关拼出列表行
+    function rebuildRows(): var {
         const rows = []
         if (AppController.developerEnabled) {
             const local = AppController.localInstances
             for (let index = 0; index < local.length; index++) {
                 const entry = local[index]
-                if (!_matches(entry)) continue
+                if (!matchesEntry(entry)) continue
                 rows.push({
                     key: entry.key,
                     name: entry.name,
@@ -51,7 +64,7 @@ Rectangle {
         const manual = AppController.devices
         for (let index = 0; index < manual.length; index++) {
             const entry = manual[index]
-            if (!_matches(entry)) continue
+            if (!matchesEntry(entry)) continue
             rows.push({
                 key: entry.key,
                 name: entry.name,
@@ -63,15 +76,6 @@ Rectangle {
         }
         return rows
     }
-    // 分段标题的台数：本机段取命中数，手填段在非搜索态保持总数
-    readonly property int _localRows: {
-        let count = 0
-        for (let index = 0; index < _rows.length; index++) {
-            if (_rows[index].section === "local") count++
-        }
-        return count
-    }
-    readonly property int _manualRows: _rows.length - _localRows
 
     signal deviceSelected(string deviceKey)
     signal addDeviceRequested()
@@ -160,7 +164,7 @@ Rectangle {
         anchors.topMargin: Style.Space.xs
         anchors.bottom: addDeviceBar.top
         clip: true
-        model: peerListView._rows
+        model: peerListView.filteredRows
         section.property: "section"
         section.delegate: Item {
             id: sectionRow
@@ -188,13 +192,13 @@ Rectangle {
                 anchors.rightMargin: Style.Space.lg
                 anchors.baseline: sectionTitle.baseline
                 text: {
-                    if (sectionRow.section === "local") return qsTr("%1 台").arg(peerListView._localRows)
-                    return peerListView._searchActive
-                        ? qsTr("%1 台").arg(peerListView._manualRows)
+                    if (sectionRow.section === "local") return qsTr("%1 台").arg(peerListView.localRowCount)
+                    return peerListView.searchActive
+                        ? qsTr("%1 台").arg(peerListView.manualRowCount)
                         : qsTr("%1 台").arg(AppController.devices.length)
                 }
                 font.pixelSize: 12
-                color: peerListView._searchActive ? Style.Color.textWeak : Style.Color.textWeakStrong
+                color: peerListView.searchActive ? Style.Color.textWeak : Style.Color.textWeakStrong
             }
         }
 
@@ -229,17 +233,17 @@ Rectangle {
             anchors.centerIn: parent
             width: Math.min(parent.width - Style.Space.xl * 2, 230)
             spacing: Style.Space.sm
-            visible: peerListView._rows.length === 0
+            visible: peerListView.filteredRows.length === 0
 
             EmptyState {
-                visible: peerListView._searchActive
+                visible: peerListView.searchActive
                 Layout.fillWidth: true
                 title: qsTr("没有匹配的条目")
                 desc: qsTr("换个关键词试试")
             }
 
             EmptyState {
-                visible: !peerListView._searchActive
+                visible: !peerListView.searchActive
                 Layout.fillWidth: true
                 title: qsTr("还没有设备")
                 desc: qsTr("点下方「添加设备」，填写对方的 IPv4 地址与端口")

@@ -25,8 +25,9 @@ Popup {
     // 不叫 bottomInset：QQuickPopup 已有同名 final 成员，遮蔽会被 qmllint 拒绝
     property real bottomClearance: 0
 
-    function show(message, isError) {
-        toast.isError = isError
+    // 形参显式声明类型，提示文本与错误态分开传入
+    function show(message: string, errorState: bool): void {
+        toast.isError = errorState
         toastLabel.text = message
         toast.open()
         toastTimer.restart()  // 连续提示时重置计时，避免第二条被上一条的旧计时提前关掉
