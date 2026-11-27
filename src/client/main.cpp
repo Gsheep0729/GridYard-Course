@@ -183,7 +183,7 @@ int main(int argc, char *argv[])
         return 2;
     }
     QGuiApplication app{argc, argv};
-    // 控件统一走 Material 外观，与主仓窗口的按钮、输入框和进度条同一形制
+    // 控件统一走 Material 外观，按钮、输入框和进度条与界面其他部分同一形制
     QQuickStyle::setStyle(QStringLiteral("Material"));
     const InstanceConfig paths{0};
     const auto lockRoot = QString::fromStdString(paths.databasePath().parent_path().parent_path().string())

@@ -5,11 +5,9 @@
 * @author  GridYard Team
 * @brief   传输请求帧入站解析纯 C++ 核心实现
 *
-* 旧 QJson 观测语义的等价实现（req-oracle-r2 快照 113 行逐行对账）：
-* JSON 机件（扫描器/值模型/访问器）自本文件原位抽取至 json_value_core
-* 共享层（REQ-IN 批已验语义，113 行差分矩阵为回归安全网），本文件保留
-* 传输请求域逻辑与路径面（qdir.cpp/qfilesystementry.cpp：cleanPath 段
-* 归一、unix 绝对路径判据、fileName 末分隔符截取）。
+* 与发送端序列化行为一致的入站解析：JSON 机件（扫描器/值模型/访问器）
+* 已移至 json_value_core 共享层，本文件保留传输请求域逻辑与路径处理
+* （cleanPath 段归一、unix 绝对路径判据、fileName 末分隔符截取）。
 */
 
 #include "core/codec/transfer_req_parser.h"
@@ -24,7 +22,7 @@
 namespace gy::core {
 namespace {
 
-// —— 路径面（qdir.cpp / qfilesystementry.cpp 同面） ——
+// —— 路径面 ——
 
 // unix 判据：仅以 '/' 起始为绝对路径
 bool pathIsAbsolute(std::u16string_view path)
@@ -33,7 +31,7 @@ bool pathIsAbsolute(std::u16string_view path)
 }
 
 // 段归一：折叠冗余分隔、丢弃 "."、相对根内 ".." 弹栈、根外 ".." 保留、
-// 空结果回 "."（qt_normalizePathSegments 相对面 + 尾斜杠剥离）
+// 空结果回 "."（尾斜杠剥离）
 std::u16string pathClean(std::u16string_view path)
 {
     if (path.empty()) {
@@ -88,7 +86,7 @@ bool pathIsSafeRelative(std::u16string_view path)
     return cleaned != u".." && cleaned.substr(0, 3) != u"../";
 }
 
-// QFileSystemEntry::fileName 同面：末分隔符之后子串（无分隔符即原文）
+// 文件名：末分隔符之后子串（无分隔符即原文）
 std::u16string pathFileName(std::u16string_view path)
 {
     const std::size_t slash = path.rfind(u'/');
@@ -150,10 +148,10 @@ TransferReqParsed parseTransferReq(std::string_view bytes)
     result.totalFiles = jsonToInt(*totalFilesValue, 0);
     result.totalBytes = jsonToLongLong(*totalBytesValue);
 
-    // 协议版本：主版本不一致拒绝会话，次版本差异安全降级（警告面属
-    // worker，解析域无副作用不判次版本）。本地版本 kProtocolVersion=
-    // 0x0100 与 src/shared/protocol.h:35 对齐——核心层不反向依赖
-    // shared 头，数值变化面由差分矩阵版本槽兜底
+    // 协议版本：主版本不一致拒绝会话，次版本差异安全降级（次版本警告
+    // 由上层处理，解析域无副作用不判次版本）。本地版本常量 0x0100 与
+    // 单文件请求解析的主版本判据（高位为 1，见 SingleFileRequest.cpp:54）
+    // 一致；核心层不反向依赖上层头文件
     constexpr std::uint16_t kLocalProtocolVersion = 0x0100;
     const JsonValue *versionValue = root.find(u"protocol_version");
     const JsonValue &version = versionValue ? *versionValue : jsonUndefined();

@@ -7,11 +7,12 @@
 *
 * 监听描述符仍以原生系统调用创建（bind/listen 错误文案与 errno 语义保持
 * 原样），随后交由 acceptor 接管并逐只挂接异步 accept：每交付一个接入
-* 描述符即续挂下一只，接入节奏与旧 accept 循环一致。无人接管的连接立即
+* 描述符即续挂下一只，接入节奏保持逐只续挂。无人接管的连接立即
 * 回收，杜绝无主连接悬挂。
 */
 
 #include "core/tcp_server_core.h"
+#include "core/net_reactor.h"
 
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/post.hpp>
@@ -37,7 +38,7 @@ namespace gy::net {
 namespace {
 
 #ifdef _WIN32
-// Windows 分支：无 socklen_t，Winsock 地址长度参数为 int（尖兵报告 N16）
+// Windows 分支：无 socklen_t，Winsock 地址长度参数为 int
 using socklen_t = int;
 #endif
 
@@ -71,7 +72,7 @@ std::string formatAddress(const sockaddr *address, socklen_t length)
 #ifdef _WIN32
 
 // Windows 分支：Winsock 不写 errno，失败文案以错误码数值呈现（文字化转译
-// 留给上层适配；POSIX 侧 strerror(errno) 语义不跨平台，尖兵报告 N6）
+// 留给上层适配；POSIX 侧 strerror(errno) 语义不跨平台）
 std::string lastNetErrorText()
 {
     return "winsock error " + std::to_string(::WSAGetLastError());
@@ -126,7 +127,7 @@ bool TcpServerCore::createListener(int family, uint16_t port)
         return false;
     }
     // Windows 分支：socket() 无 SOCK_NONBLOCK/SOCK_CLOEXEC 创建位——非阻塞以
-    // FIONBIO 补齐，执行时关闭无对应概念可省（尖兵报告 N5/N11）；
+    // FIONBIO 补齐，执行时关闭无对应概念可省；
     // ioctlsocket 出参按 Winsock 原型须为可写 u_long*，本地量不可 const
     const int fd = static_cast<int>(rawFd);
     u_long nonBlocking = 1;
@@ -143,7 +144,6 @@ bool TcpServerCore::createListener(int family, uint16_t port)
 #ifdef _WIN32
     // Windows 分支：选项指针为 const char*、长度为 int；SO_REUSEADDR 在
     // Windows 语义更宽（后绑者可抢占共享端口），多实例发现端口目标下可接受
-    //（尖兵报告 N13）
     ::setsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_REUSEADDR,
                  reinterpret_cast<const char *>(&reuse), static_cast<int>(sizeof(reuse)));
 #else
@@ -153,7 +153,7 @@ bool TcpServerCore::createListener(int family, uint16_t port)
         // 双栈监听必须显式关闭 V6ONLY，IPv4 客户端经映射地址接入
         const int v6only = 0;
 #ifdef _WIN32
-        // Windows 分支：默认值为 1，显式置 0 后与 Linux 行为一致（尖兵报告 N16）
+        // Windows 分支：默认值为 1，显式置 0 后与 Linux 行为一致
         ::setsockopt(static_cast<SOCKET>(fd), IPPROTO_IPV6, IPV6_V6ONLY,
                      reinterpret_cast<const char *>(&v6only),
                      static_cast<int>(sizeof(v6only)));
@@ -245,7 +245,7 @@ bool TcpServerCore::armAcceptOnEngine()
     if (ec) {
         _errorText = std::string("监听描述符接管失败: ") + ec.message();
 #ifdef _WIN32
-        // Windows 分支：套接字关闭为 closesocket（尖兵报告 N7）
+        // Windows 分支：套接字关闭为 closesocket
         ::closesocket(static_cast<SOCKET>(_fd));
 #else
         ::close(_fd);
@@ -295,7 +295,7 @@ void TcpServerCore::onAcceptCompleted(const boost::system::error_code &ec)
         ConnectionCallback onConnection = _onConnection;
         if (!onConnection) {
 #ifdef _WIN32
-            // Windows 分支：套接字关闭为 closesocket（尖兵报告 N7）；
+            // Windows 分支：套接字关闭为 closesocket；
             // 无人接管：立即回收，避免无主连接悬挂
             ::closesocket(static_cast<SOCKET>(client));
 #else
@@ -307,7 +307,7 @@ void TcpServerCore::onAcceptCompleted(const boost::system::error_code &ec)
     } else if (_fd >= 0 && _errorText.empty()) {
         _errorText = std::string("accept 失败: ") + ec.message();
     }
-    // 其余错误等下一轮就绪重试（与旧 accept 循环的容错一致）
+    // 其余错误等下一轮就绪重试
     if (_fd >= 0) {
         armAcceptLoop();
     }
@@ -324,7 +324,7 @@ void TcpServerCore::close()
         return;
     }
     // 外线程调用：投递到 strand 关闭并等待生效，返回后不再有本监听的
-    // 派发在途（对齐旧注销屏障语义；析构路径同构安全）
+    // 派发在途（析构路径同构安全）
     std::latch done(1);
     boost::asio::post(_strand, [this, &done] {
         closeDescriptor();

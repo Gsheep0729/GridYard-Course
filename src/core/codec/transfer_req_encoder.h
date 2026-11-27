@@ -5,12 +5,11 @@
 * @author  GridYard Team
 * @brief   传输请求帧十键出站纯 C++ 编码器
 *
-* FileSenderWorker::sendTransferRequest 出站 JSON 的纯 C++ 内部实现：
-* DTO 字段以 UTF-16 码元承载 QString（经 bridge toStdU16 无损转换），
-* 顶层与文件项均按旧 QJsonObject 字母序输出，键序/转义/整数序列化与
-* 已查收旧基线捕获原件逐字节对齐；字符串写出与块确认编码器共享
-* detail 原语，int64 字段精确十进制不经浮点。独立实现不复制 Qt 源码、
-* 不引入通用 JSON 框架；帧头与上限仍由 FrameCodecCore 负责。
+* 传输请求帧十键出站的纯 C++ 内部实现：DTO 字段以 UTF-16 码元承载，
+* 顶层与文件项按字母序输出，键序/转义/整数序列化与既有报文一致；
+* 字符串写出与块确认编码器共享 detail 原语，int64 字段精确十进制不经
+* 浮点。独立实现不复制 Qt 源码、不引入通用 JSON 框架；帧头与上限仍由
+* FrameCodecCore 负责。
 */
 
 #pragma once

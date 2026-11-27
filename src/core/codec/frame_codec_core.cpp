@@ -17,8 +17,8 @@ namespace gy::core {
 
 // 构造函数：注入帧就绪与错误回调
 FrameCodecCore::FrameCodecCore(FrameCallback onFrame, ErrorCallback onError)
-    : _onFrame(std::move(onFrame))
-    , _onError(std::move(onError))
+    : _onFrame{std::move(onFrame)}
+    , _onError{std::move(onError)}
 {
 }
 
@@ -26,7 +26,7 @@ FrameCodecCore::FrameCodecCore(FrameCallback onFrame, ErrorCallback onError)
 std::vector<uint8_t> FrameCodecCore::build(uint32_t type, const uint8_t *payload, size_t length)
 {
     if (length > frame::maxPayloadForType(type) || (length != 0 && payload == nullptr)) {
-        return {};  // 超限编码失败返回空，调用方以 empty() 判定（与 Qt 版一致）
+        return {};  // 超限编码失败返回空，调用方以 empty() 判定
     }
 
     std::vector<uint8_t> out;
@@ -76,7 +76,7 @@ void FrameCodecCore::feed(const uint8_t *data, size_t length)
     }
     _buf.insert(_buf.end(), data, data + length);
 
-    // 已读偏移超过缓冲区一半时压缩，避免内存随长连接膨胀（与 Qt 版同策略）
+    // 已读偏移超过缓冲区一半时压缩，避免内存随长连接膨胀
     if (_offset > _buf.size() / 2) {
         compact();
     }
@@ -110,7 +110,7 @@ bool FrameCodecCore::tryParse()
                 _onError(std::format("帧载荷长度 {} 超出限制 {}（类型 0x{:x}）", _curLength,
                                      maxPayload, _curType));
             }
-            // 超限帧无法恢复：清空缓冲区并复位状态机（与 Qt 版行为一致）
+            // 超限帧无法恢复：清空缓冲区并复位状态机
             _buf.clear();
             _offset = 0;
             _state = State::kReadHeader;
@@ -128,7 +128,7 @@ bool FrameCodecCore::tryParse()
             return false;
         }
 
-        // 复制载荷交付（与 Qt 版 frameReady 的复制语义对齐），随后复位状态机
+        // 复制载荷交付，随后复位状态机
         std::vector<uint8_t> payload(_buf.begin() + static_cast<std::ptrdiff_t>(_offset),
                                      _buf.begin() + static_cast<std::ptrdiff_t>(_offset + _curLength));
         _offset += _curLength;

@@ -5,10 +5,10 @@
 * @author  GridYard Team
 * @brief   传输响应/块确认/取消帧入站解析纯 C++ 核心实现
 *
-* 旧 QJson 观测语义的等价实现（rsp-oracle 快照 106 行逐行对账）：JSON
-* 机件经 json_value_core 共享层（REQ-IN 批同源）；本文件仅承载三帧的
-* 宽松取值域——fromJson 失败/非对象根等价空对象，accessor 默认值面
-* （toBool/toInt(default)/toString）与生产链逐一同构，零拒绝分支。
+* 与发送端序列化行为一致的宽松解析：JSON 机件经 json_value_core
+* 共享层；本文件只承载三帧的取值域——解析失败或根不是对象时按空
+* 对象处理，字段缺失一律取默认值（toBool/toInt(default)/toString），
+* 不设拒绝分支。
 */
 
 #include "core/codec/transfer_control_parser.h"
@@ -21,8 +21,7 @@
 namespace gy::core {
 namespace {
 
-// 宽松根面：fromJson 失败→空文档，等价 Undefined（调用方按空对象取
-// 默认值——零拒绝分支承载）
+// 宽松根面：解析失败按 Undefined 处理，调用方按空对象取默认值
 JsonValue lenientRoot(std::string_view bytes)
 {
     JsonValue root;
@@ -32,14 +31,13 @@ JsonValue lenientRoot(std::string_view bytes)
     return root;
 }
 
-// object() 同面：非对象根得空对象——空对象查找即全默认
+// 非对象根得空对象：空对象查找即全默认
 const JsonValue &objectOrEmpty(const JsonValue &root)
 {
     return root.type == JsonType::Object ? root : jsonUndefined();
 }
 
-// error_code 默认参数与生产链对齐：toInt(协议 Success=0)
-// （src/shared/protocol.h ErrorCode::Success=0，核心层不反向依赖 shared 头）
+// error_code 默认值取协议 Success=0，核心层不反向依赖上层头文件
 constexpr std::int32_t kDefaultErrorCode = 0;
 
 }  // namespace
@@ -49,7 +47,7 @@ TransferRspInbound parseTransferRspInbound(std::string_view bytes)
     // 生命周期拆行：lenientRoot 按值临时若直接绑定 objectOrEmpty 引用形参，
     // 仅存活到整句结束（[class.temporary] 引用形参规则），json 将全函数体
     // 悬垂——具名局部 root 使两分支引用（Object 根与 Undefined 单例）均
-    // 全函数体有效（B04b 根因定谳的最小修法）
+    // 全函数体有效
     JsonValue root = lenientRoot(bytes);
     const JsonValue &json = objectOrEmpty(root);
 
@@ -68,7 +66,7 @@ ChunkAckInbound parseChunkAckInbound(std::string_view bytes)
     // 生命周期拆行：lenientRoot 按值临时若直接绑定 objectOrEmpty 引用形参，
     // 仅存活到整句结束（[class.temporary] 引用形参规则），json 将全函数体
     // 悬垂——具名局部 root 使两分支引用（Object 根与 Undefined 单例）均
-    // 全函数体有效（B04b 根因定谳的最小修法）
+    // 全函数体有效
     JsonValue root = lenientRoot(bytes);
     const JsonValue &json = objectOrEmpty(root);
 
@@ -89,7 +87,7 @@ TransferCancelInbound parseTransferCancelInbound(std::string_view bytes)
     // 生命周期拆行：lenientRoot 按值临时若直接绑定 objectOrEmpty 引用形参，
     // 仅存活到整句结束（[class.temporary] 引用形参规则），json 将全函数体
     // 悬垂——具名局部 root 使两分支引用（Object 根与 Undefined 单例）均
-    // 全函数体有效（B04b 根因定谳的最小修法）
+    // 全函数体有效
     JsonValue root = lenientRoot(bytes);
     const JsonValue &json = objectOrEmpty(root);
 

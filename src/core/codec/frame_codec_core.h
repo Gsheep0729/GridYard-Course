@@ -28,7 +28,7 @@ constexpr uint32_t kMaxControlPayload = 1 * 1024 * 1024;  // 控制帧上限 1MB
 constexpr uint32_t kMaxDataPayload = 256 * 1024 * 1024;   // DataChunk 上限 256MB
 constexpr uint32_t kTypeDataChunk = 0x0201;               // 数据块帧类型（唯一允许大载荷）
 
-// 按帧类型返回载荷上限（与 protocol.h 的 maxPayloadForType 逻辑一致）
+// 按帧类型返回载荷上限
 constexpr uint32_t maxPayloadForType(uint32_t type)
 {
     return type == kTypeDataChunk ? kMaxDataPayload : kMaxControlPayload;
@@ -49,8 +49,8 @@ struct FrameHeaderView {
 };
 
 // 有状态流式解码器：线程不安全，每个连接独立持有一个实例。
-// 交付语义与 Qt 版一致：回调在 feed() 的调用线程中同步触发，
-// payload 以副本交付（与 Qt 版 frameReady 的复制行为对齐）。
+// 交付语义：回调在 feed() 的调用线程中同步触发，
+// payload 以副本交付。
 class FrameCodecCore {
 public:
     // 帧就绪回调：完整帧解析成功时触发
@@ -66,7 +66,7 @@ public:
     void feed(const std::vector<uint8_t> &data);
 
     // 将 type + payload 序列化为完整 TLV 帧（含 8 字节大端帧头）。
-    // 载荷超限时返回空 vector（与 Qt 版 encode 的失败语义一致）。
+    // 载荷超限时返回空 vector。
     static std::vector<uint8_t> build(uint32_t type, const uint8_t *payload, size_t length);
     static std::vector<uint8_t> build(uint32_t type, const std::vector<uint8_t> &payload);
 
@@ -85,7 +85,7 @@ private:
     bool tryParse();
     // 从缓冲区指定偏移按大端序读取 uint32
     uint32_t readU32(size_t offset) const;
-    // 回收已消费的缓冲区前缀，避免每帧 O(n) 移动（复刻 Qt 版压缩策略）
+    // 回收已消费的缓冲区前缀，避免每帧 O(n) 移动
     void compact();
 
     State                _state = State::kReadHeader;  // 当前解析阶段

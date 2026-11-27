@@ -165,8 +165,19 @@ private slots:
     void qmlPrivatePropertyFails();
     // JavaScript 用 var 声明变量被拦下，property var 放行
     void qmlVarStatementFails();
+    // SIGNAL/SLOT 宏被拦下
+    void signalSlotMacroFails();
+    // 三参数 lambda connect 缺少上下文被拦下，四参数形态放行
+    void lambdaConnectWithoutContextFails();
+    // 重写虚函数缺 virtual 被拦下
+    void overrideWithoutVirtualFails();
+    // 指针初始化用 NULL 或 0 被拦下
+    void pointerNullInitializationFails();
+    // connectSlotsByName 被拦下
+    void connectSlotsByNameFails();
 };
 
+// 合规样本通过
 void StyleScriptTest::cleanSamplePasses()
 {
     QVERIFY2(!QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty(),
@@ -181,6 +192,7 @@ void StyleScriptTest::cleanSamplePasses()
     QVERIFY(output.contains(QStringLiteral("通过")));
 }
 
+// Qt 网络类符号被拦下
 void StyleScriptTest::qtNetworkSymbolFails()
 {
     QTemporaryDir sandbox;
@@ -193,6 +205,7 @@ void StyleScriptTest::qtNetworkSymbolFails()
     QVERIFY(output.contains(QStringLiteral("Sample.cpp")));
 }
 
+// 类内 Doxygen 标签被拦下
 void StyleScriptTest::bodyDoxygenTagFails()
 {
     QTemporaryDir sandbox;
@@ -208,6 +221,7 @@ void StyleScriptTest::bodyDoxygenTagFails()
     QVERIFY(output.contains(QStringLiteral("Doxygen")));
 }
 
+// 头文件缺 #pragma once 被拦下
 void StyleScriptTest::missingPragmaOnceFails()
 {
     QTemporaryDir sandbox;
@@ -220,6 +234,7 @@ void StyleScriptTest::missingPragmaOnceFails()
     QVERIFY(output.contains(QStringLiteral("#pragma once")));
 }
 
+// 各种注释写法的类内 Doxygen 标签全部被拦下
 void StyleScriptTest::bodyDoxygenCommentFormsFail()
 {
     // 每种注释前缀都要被识别，漏掉任何一种都会放过真实违规
@@ -244,6 +259,7 @@ void StyleScriptTest::bodyDoxygenCommentFormsFail()
     }
 }
 
+// 真正的三段式宏卫哨被拦下
 void StyleScriptTest::ifndefGuardFails()
 {
     QTemporaryDir sandbox;
@@ -259,6 +275,7 @@ void StyleScriptTest::ifndefGuardFails()
     QVERIFY(output.contains(QStringLiteral("宏卫哨")));
 }
 
+// 普通常量宏不报卫哨
 void StyleScriptTest::plainMacroPasses()
 {
     QTemporaryDir sandbox;
@@ -272,6 +289,7 @@ void StyleScriptTest::plainMacroPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 条件编译块不报卫哨
 void StyleScriptTest::conditionalCompilationPasses()
 {
     QTemporaryDir sandbox;
@@ -286,6 +304,7 @@ void StyleScriptTest::conditionalCompilationPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 文件头 Change Log 段被拦下
 void StyleScriptTest::headerChangeLogFails()
 {
     QTemporaryDir sandbox;
@@ -306,6 +325,7 @@ void StyleScriptTest::headerChangeLogFails()
     QVERIFY(output.contains(QStringLiteral("Change Log")));
 }
 
+// 行尾注释里的 Doxygen 标签被拦下
 void StyleScriptTest::trailingDoxygenCommentFails()
 {
     // 声明行尾的注释同样属于类内说明，两种写法都要拦
@@ -326,6 +346,7 @@ void StyleScriptTest::trailingDoxygenCommentFails()
     }
 }
 
+// 字符串里的标签文字不算注释
 void StyleScriptTest::doxygenTextInStringPasses()
 {
     QTemporaryDir sandbox;
@@ -338,6 +359,7 @@ void StyleScriptTest::doxygenTextInStringPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// #if !defined 形式的卫哨同样被拦下
 void StyleScriptTest::ifNotDefinedGuardFails()
 {
     QTemporaryDir sandbox;
@@ -353,6 +375,7 @@ void StyleScriptTest::ifNotDefinedGuardFails()
     QVERIFY(output.contains(QStringLiteral("宏卫哨")));
 }
 
+// 带 #pragma once 的局部 #ifndef 默认值不报卫哨
 void StyleScriptTest::localIfndefDefaultPasses()
 {
     // 条件块直接收在文件尾，这是最容易与整文件卫哨混淆的形态
@@ -368,6 +391,7 @@ void StyleScriptTest::localIfndefDefaultPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 已写 #pragma once 时，延伸到文件尾的特性条件块也放行
 void StyleScriptTest::featureBlockAtEndOfFilePasses()
 {
     // 已写 #pragma once 时，两种写法的文件尾特性条件块都应放行
@@ -395,6 +419,7 @@ void StyleScriptTest::featureBlockAtEndOfFilePasses()
     }
 }
 
+// #pragma once 排在文件头注释之前时，头里的标签不算类内标签
 void StyleScriptTest::pragmaBeforeHeaderPasses()
 {
     // 前置 pragma 是规范示例的写法，文件头里的标签不能被当成类内标签
@@ -415,6 +440,7 @@ void StyleScriptTest::pragmaBeforeHeaderPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 文件头里「变更历史：见 CHANGELOG.md」属正文引用，不算变更段
 void StyleScriptTest::headerChangeLogReferencePasses()
 {
     // 「变更历史：见 CHANGELOG.md」是引用说明，不是小标题
@@ -446,6 +472,7 @@ void StyleScriptTest::headerChangeLogReferencePasses()
     }
 }
 
+// 前置 include 之后带 @file 标识的文件头仍被识别
 void StyleScriptTest::includeBeforeHeaderPasses()
 {
     // 前置 include 与普通注释之后，带 @file 标识的文件头仍应被识别
@@ -467,6 +494,7 @@ void StyleScriptTest::includeBeforeHeaderPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 前置 include 的排版下，真正的 Change Log 段仍被拦下
 void StyleScriptTest::includeBeforeHeaderChangeLogFails()
 {
     QTemporaryDir sandbox;
@@ -487,6 +515,7 @@ void StyleScriptTest::includeBeforeHeaderChangeLogFails()
     QVERIFY(output.contains(QStringLiteral("Change Log")));
 }
 
+// 前置 include 的排版下，类内标签仍被拦下
 void StyleScriptTest::includeBeforeHeaderBodyTagFails()
 {
     QTemporaryDir sandbox;
@@ -508,6 +537,7 @@ void StyleScriptTest::includeBeforeHeaderBodyTagFails()
     QVERIFY(output.contains(QStringLiteral("Doxygen")));
 }
 
+// 前置 pragma 的排版下，类内标签仍要被拦住
 void StyleScriptTest::pragmaBeforeHeaderBodyTagFails()
 {
     QTemporaryDir sandbox;
@@ -528,6 +558,7 @@ void StyleScriptTest::pragmaBeforeHeaderBodyTagFails()
     QVERIFY(output.contains(QStringLiteral("Doxygen")));
 }
 
+// 文件头正常提及 CHANGELOG.md 不算变更段
 void StyleScriptTest::headerMentioningChangelogPasses()
 {
     QTemporaryDir sandbox;
@@ -546,6 +577,7 @@ void StyleScriptTest::headerMentioningChangelogPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 前置 include 且候选文档块漏写 @file 时，真实的 Change Log 段仍被拦下
 void StyleScriptTest::missingFileFieldChangeLogFails()
 {
     // 候选文档块漏写 @file 时既不能当文件头，也不能让变更段静默通过
@@ -566,6 +598,7 @@ void StyleScriptTest::missingFileFieldChangeLogFails()
     QVERIFY(output.contains(QStringLiteral("Change Log")));
 }
 
+// 前置普通注释之后的类内标签仍被拦下
 void StyleScriptTest::commentPrefixBodyTagFails()
 {
     QTemporaryDir sandbox;
@@ -581,6 +614,7 @@ void StyleScriptTest::commentPrefixBodyTagFails()
     QVERIFY(output.contains(QStringLiteral("Doxygen")));
 }
 
+// QtNetwork 伞头与新增的套接字类符号被拦下
 void StyleScriptTest::qtNetworkHeaderAndSocketSymbolsFail()
 {
     // 伞头与后端套接字类都是越界写法，逐个确认能命中
@@ -604,6 +638,7 @@ void StyleScriptTest::qtNetworkHeaderAndSocketSymbolsFail()
     }
 }
 
+// 注释里的类名不算引用
 void StyleScriptTest::networkSymbolInCommentPasses()
 {
     QTemporaryDir sandbox;
@@ -618,6 +653,7 @@ void StyleScriptTest::networkSymbolInCommentPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 字符串里的类名不算引用（双引号与单引号）
 void StyleScriptTest::networkSymbolInStringPasses()
 {
     QTemporaryDir sandbox;
@@ -634,6 +670,7 @@ void StyleScriptTest::networkSymbolInStringPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 块注释与 #if 0 里的 #pragma once 不算有效
 void StyleScriptTest::commentedPragmaOnceFails()
 {
     // 块注释里的 pragma once 不生效；#if 0 里的同理
@@ -655,6 +692,7 @@ void StyleScriptTest::commentedPragmaOnceFails()
     }
 }
 
+// 单引号字符串里的标签文字不算注释
 void StyleScriptTest::singleQuotedCommentTextPasses()
 {
     QTemporaryDir sandbox;
@@ -668,6 +706,7 @@ void StyleScriptTest::singleQuotedCommentTextPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// c/cc/hxx 后缀同样在扫描范围内
 void StyleScriptTest::extraSuffixesScanned()
 {
     QTemporaryDir sandbox;
@@ -687,6 +726,7 @@ void StyleScriptTest::extraSuffixesScanned()
     QVERIFY(!output.contains(QStringLiteral("plain.hxx")));
 }
 
+// 折行字符串里的 Change Log 文字不算文件头小标题
 void StyleScriptTest::wrappedChangeLogInStringPasses()
 {
     QTemporaryDir sandbox;
@@ -700,6 +740,7 @@ void StyleScriptTest::wrappedChangeLogInStringPasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// 文件头中的折行正文与未折行对照都通过
 void StyleScriptTest::wrappedHeaderTextPasses()
 {
     const QStringList endings{
@@ -729,6 +770,7 @@ void StyleScriptTest::wrappedHeaderTextPasses()
     }
 }
 
+// 不同注释块与版本条目中的真实小标题被拦下
 void StyleScriptTest::headerSectionContextFails()
 {
     const QStringList sections{
@@ -754,6 +796,7 @@ void StyleScriptTest::headerSectionContextFails()
     }
 }
 
+// QML 合规样本通过：输入处理器、property var 与 let/const
 void StyleScriptTest::qmlStyleCleanSamplePasses()
 {
     QTemporaryDir sandbox;
@@ -776,6 +819,7 @@ void StyleScriptTest::qmlStyleCleanSamplePasses()
     QCOMPARE(runScript(sandbox.path(), &output), 0);
 }
 
+// QML 里出现 MouseArea 被拦下
 void StyleScriptTest::qmlMouseAreaFails()
 {
     QTemporaryDir sandbox;
@@ -792,6 +836,7 @@ void StyleScriptTest::qmlMouseAreaFails()
     QVERIFY(output.contains(QStringLiteral("MouseArea")));
 }
 
+// QML property 名以下划线开头被拦下
 void StyleScriptTest::qmlPrivatePropertyFails()
 {
     QTemporaryDir sandbox;
@@ -809,6 +854,7 @@ void StyleScriptTest::qmlPrivatePropertyFails()
     QVERIFY(output.contains(QStringLiteral("下划线")));
 }
 
+// JavaScript 用 var 声明变量被拦下，property var 放行
 void StyleScriptTest::qmlVarStatementFails()
 {
     // property var 是类型声明，必须放行；真正的 var 变量声明要拦下
@@ -827,6 +873,127 @@ void StyleScriptTest::qmlVarStatementFails()
         QVERIFY2(exitCode == 1, qPrintable(QStringLiteral("未被拦下：%1 → %2").arg(sample, output)));
         QVERIFY(output.contains(QStringLiteral("var")));
     }
+}
+
+// SIGNAL/SLOT 宏被拦下
+void StyleScriptTest::signalSlotMacroFails()
+{
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/Signal.cpp"),
+                        QStringLiteral("void f() { QObject::connect(a, SIGNAL (timeout()), b, SLOT (handle())); }\n")));
+
+    QString output;
+    QCOMPARE(runScript(sandbox.path(), &output), 1);
+    QVERIFY(output.contains(QStringLiteral("SIGNAL")));
+
+    QTemporaryDir good;
+    QVERIFY(good.isValid());
+    QVERIFY(writeSample(good.path(), QStringLiteral("src/client/Signal.cpp"),
+                        QStringLiteral("void f(QObject *sender, QObject *target) "
+                                       "{ QObject::connect(sender, &QObject::destroyed, target, "
+                                       "&QObject::deleteLater); }\n")));
+    QCOMPARE(runScript(good.path(), &output), 0);
+}
+
+// 三参数 lambda connect 缺少上下文被拦下，四参数形态放行
+void StyleScriptTest::lambdaConnectWithoutContextFails()
+{
+    const QStringList samples{
+        QStringLiteral("void f(QObject *sender) { QObject::connect(sender, &QObject::destroyed, [=] {}); }\n"),
+        QStringLiteral("void f(QObject *sender) { QObject::connect(sender, &QObject::destroyed, [&] {}); }\n"),
+    };
+    for (const QString &sample : samples) {
+        QTemporaryDir sandbox;
+        QVERIFY(sandbox.isValid());
+        QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/Lambda.cpp"), sample));
+
+        QString output;
+        QCOMPARE(runScript(sandbox.path(), &output), 1);
+        QVERIFY(output.contains(QStringLiteral("上下文")));
+    }
+
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/Lambda.cpp"),
+                        QStringLiteral("void f(QObject *sender) "
+                                       "{ QObject::connect(sender, &QObject::destroyed, sender, [=] {}); }\n")));
+    QString output;
+    QCOMPARE(runScript(sandbox.path(), &output), 0);
+}
+
+// 重写虚函数缺 virtual 被拦下
+void StyleScriptTest::overrideWithoutVirtualFails()
+{
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/Override.h"),
+                        QStringLiteral("#pragma once\n"
+                                       "class Derived {\n"
+                                       "public:\n"
+                                       "    void run() override;\n"
+                                       "};\n")));
+
+    QString output;
+    QCOMPARE(runScript(sandbox.path(), &output), 1);
+    QVERIFY(output.contains(QStringLiteral("virtual")));
+
+    QTemporaryDir good;
+    QVERIFY(good.isValid());
+    QVERIFY(writeSample(good.path(), QStringLiteral("src/client/Override.h"),
+                        QStringLiteral("#pragma once\n"
+                                       "class Derived {\n"
+                                       "public:\n"
+                                       "    virtual void run() override;\n"
+                                       "};\n")));
+    QCOMPARE(runScript(good.path(), &output), 0);
+}
+
+// 指针初始化用 NULL 或 0 被拦下
+void StyleScriptTest::pointerNullInitializationFails()
+{
+    const QStringList samples{
+        QStringLiteral("#pragma once\nchar *name = NULL;\n"),
+        QStringLiteral("#pragma once\nint *count = 0;\n"),
+        QStringLiteral("#pragma once\nauto *entry = NULL;\n"),
+    };
+    for (const QString &sample : samples) {
+        QTemporaryDir sandbox;
+        QVERIFY(sandbox.isValid());
+        QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/Pointer.h"), sample));
+
+        QString output;
+        QCOMPARE(runScript(sandbox.path(), &output), 1);
+        QVERIFY(output.contains(QStringLiteral("nullptr")));
+    }
+
+    QTemporaryDir good;
+    QVERIFY(good.isValid());
+    QVERIFY(writeSample(good.path(), QStringLiteral("src/client/Pointer.h"),
+                        QStringLiteral("#pragma once\nchar *name = nullptr;\nint *count = nullptr;\n")));
+    QString output;
+    QCOMPARE(runScript(good.path(), &output), 0);
+}
+
+// connectSlotsByName 被拦下
+void StyleScriptTest::connectSlotsByNameFails()
+{
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    QVERIFY(writeSample(sandbox.path(), QStringLiteral("src/client/AutoConnect.cpp"),
+                        QStringLiteral("void f(QObject *owner) { QMetaObject::connectSlotsByName(owner); }\n")));
+
+    QString output;
+    QCOMPARE(runScript(sandbox.path(), &output), 1);
+    QVERIFY(output.contains(QStringLiteral("connectSlotsByName")));
+
+    QTemporaryDir good;
+    QVERIFY(good.isValid());
+    QVERIFY(writeSample(good.path(), QStringLiteral("src/client/AutoConnect.cpp"),
+                        QStringLiteral("void f(QObject *owner, QObject *target) "
+                                       "{ QObject::connect(owner, &QObject::destroyed, target, "
+                                       "&QObject::deleteLater); }\n")));
+    QCOMPARE(runScript(good.path(), &output), 0);
 }
 
 QTEST_APPLESS_MAIN(StyleScriptTest)

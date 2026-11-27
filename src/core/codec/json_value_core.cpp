@@ -3,11 +3,10 @@
 * @version 8.3.0
 * @date    2026-11-14
 * @author  GridYard Team
-* @brief   QJson 等价 JSON 值模型与访问器纯 C++ 核心实现
+* @brief   JSON 值模型与访问器纯 C++ 核心实现
 *
-* 自 transfer_req_parser.cpp 原位抽取的共享机件（REQ-IN 批已验语义，
-* 113 行差分矩阵为回归安全网）：扫描器与访问器实现逐字保持，仅命名
-* 空间上移至编解码共享层。
+* 从传输请求解析器移入编解码共享层的 JSON 机件：扫描器与访问器实现
+* 保持一致，仅命名空间上移，供入站各帧解析共用。
 */
 
 #include "core/codec/json_value_core.h"
@@ -41,13 +40,13 @@ unsigned hexValue(char c)
     return static_cast<unsigned>(c - 'A' + 0xA);
 }
 
-// qjsonparser.cpp eatSpace 同面：空白仅空格/制表/换行/回车
+// 空白判据：仅空格、制表、换行、回车
 bool isSpace(char c)
 {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-// 严格 UTF-8 解码（qjsonparser scanUtf8Char 同面：非法序列即拒）；
+// 严格 UTF-8 解码（非法序列即拒）；
 // 成功时给出码点并推进 pos
 bool decodeUtf8(std::string_view bytes, std::size_t &pos, char32_t &cp)
 {
@@ -81,7 +80,7 @@ bool decodeUtf8(std::string_view bytes, std::size_t &pos, char32_t &cp)
         }
         value = value << 6 | (cont & 0x3F);
     }
-    // 过长编码与代理区拒（QUtf8Functions::nextUcs4FromUtf8 同面）
+    // 过长编码与代理区拒
     const std::size_t length = extra + 1;
     if ((length == 2 && value < 0x80) || (length == 3 && value < 0x800)
         || (length == 4 && value < 0x10000) || (value >= 0xD800 && value <= 0xDFFF)
@@ -105,7 +104,7 @@ void appendCodePoint(std::u16string &out, char32_t cp)
     }
 }
 
-// convertDoubleTo<qint64> 同面：仅整数值且落在 int64 域可回检成功
+// 精度回检：仅整数值且落在 int64 域可回检成功
 // （x86-64 截断+回转相等判据；Tmin 精确点内含）
 bool convertDoubleToInt64(double d, std::int64_t &out)
 {
@@ -126,43 +125,43 @@ bool convertDoubleToInt64(double d, std::int64_t &out)
 class JsonScanner {
 public:
     explicit JsonScanner(std::string_view bytes)
-        : bytes_(bytes)
+        : _bytes{bytes}
     {
     }
 
-    // 根级入口：BOM 跳过（含"仅三字节不跳"怪癖）+ 单值 + GarbageAtEnd
+    // 根级入口：BOM 仅三字节齐全才跳过 + 单值 + 根值后不得有余料
     bool parseRoot(JsonValue &out)
     {
-        if (bytes_.size() > 3 && static_cast<unsigned char>(bytes_[0]) == 0xEF
-            && static_cast<unsigned char>(bytes_[1]) == 0xBB
-            && static_cast<unsigned char>(bytes_[2]) == 0xBF) {
-            pos_ = 3;
+        if (_bytes.size() > 3 && static_cast<unsigned char>(_bytes[0]) == 0xEF
+            && static_cast<unsigned char>(_bytes[1]) == 0xBB
+            && static_cast<unsigned char>(_bytes[2]) == 0xBF) {
+            _pos = 3;
         }
         eatSpace();
-        if (pos_ >= bytes_.size()) {
+        if (_pos >= _bytes.size()) {
             return false;
         }
         if (!parseValue(out)) {
             return false;
         }
         eatSpace();
-        return pos_ >= bytes_.size();
+        return _pos >= _bytes.size();
     }
 
 private:
     void eatSpace()
     {
-        while (pos_ < bytes_.size() && isSpace(bytes_[pos_])) {
-            ++pos_;
+        while (_pos < _bytes.size() && isSpace(_bytes[_pos])) {
+            ++_pos;
         }
     }
 
     bool parseValue(JsonValue &out)
     {
-        if (pos_ >= bytes_.size()) {
+        if (_pos >= _bytes.size()) {
             return false;
         }
-        const char c = bytes_[pos_];
+        const char c = _bytes[_pos];
         switch (c) {
         case 'n':
             return parseLiteral(out, "null", JsonType::Null);
@@ -184,10 +183,10 @@ private:
     bool parseLiteral(JsonValue &out, const char *literal, JsonType type, bool b = false)
     {
         const std::string_view expect(literal);
-        if (bytes_.compare(pos_, expect.size(), expect) != 0) {
+        if (_bytes.compare(_pos, expect.size(), expect) != 0) {
             return false;
         }
-        pos_ += expect.size();
+        _pos += expect.size();
         out.type = type;
         out.b = b;
         return true;
@@ -206,20 +205,20 @@ private:
 
     bool parseStringInto(std::u16string &out)
     {
-        ++pos_;  // 开引号
-        while (pos_ < bytes_.size()) {
-            const char c = bytes_[pos_];
+        ++_pos;  // 开引号
+        while (_pos < _bytes.size()) {
+            const char c = _bytes[_pos];
             if (c == '"') {
-                ++pos_;
+                ++_pos;
                 return true;
             }
             if (c == '\\') {
-                ++pos_;
-                if (pos_ >= bytes_.size()) {
+                ++_pos;
+                if (_pos >= _bytes.size()) {
                     return false;
                 }
-                const char esc = bytes_[pos_];
-                ++pos_;
+                const char esc = _bytes[_pos];
+                ++_pos;
                 switch (esc) {
                 case '"':
                     out.push_back(u'"');
@@ -246,31 +245,31 @@ private:
                     out.push_back(u'\t');
                     break;
                 case 'u': {
-                    if (pos_ + 4 > bytes_.size()) {
+                    if (_pos + 4 > _bytes.size()) {
                         return false;
                     }
                     char32_t unit = 0;
                     for (int k = 0; k < 4; ++k) {
-                        if (!isHexDigit(bytes_[pos_])) {
+                        if (!isHexDigit(_bytes[_pos])) {
                             return false;
                         }
-                        unit = unit << 4 | hexValue(bytes_[pos_]);
-                        ++pos_;
+                        unit = unit << 4 | hexValue(_bytes[_pos]);
+                        ++_pos;
                     }
                     // \u 码元原样承载：孤立代理不合并、代理对不重组
-                    // （qjsonparser scanEscapeSequence + NM6/NM8 快照实证）
+                    // （与发送端一致：码元原样输出）
                     out.push_back(static_cast<char16_t>(unit));
                     break;
                 }
                 default:
-                    // QJson 宽容面：非标准转义按该字面字符承载
+                    // 宽容面：非标准转义按该字面字符承载
                     appendCodePoint(out, static_cast<unsigned char>(esc));
                     break;
                 }
                 continue;
             }
             char32_t cp = 0;
-            if (!decodeUtf8(bytes_, pos_, cp)) {
+            if (!decodeUtf8(_bytes, _pos, cp)) {
                 return false;
             }
             appendCodePoint(out, cp);
@@ -280,36 +279,36 @@ private:
 
     bool parseNumber(JsonValue &out)
     {
-        const std::size_t start = pos_;
+        const std::size_t start = _pos;
         bool isInt = true;
-        if (pos_ < bytes_.size() && bytes_[pos_] == '-') {
-            ++pos_;
+        if (_pos < _bytes.size() && _bytes[_pos] == '-') {
+            ++_pos;
         }
-        if (pos_ < bytes_.size() && bytes_[pos_] == '0') {
-            ++pos_;
+        if (_pos < _bytes.size() && _bytes[_pos] == '0') {
+            ++_pos;
         } else {
-            while (pos_ < bytes_.size() && isDigit(bytes_[pos_])) {
-                ++pos_;
+            while (_pos < _bytes.size() && isDigit(_bytes[_pos])) {
+                ++_pos;
             }
         }
-        if (pos_ < bytes_.size() && bytes_[pos_] == '.') {
-            ++pos_;
-            while (pos_ < bytes_.size() && isDigit(bytes_[pos_])) {
-                isInt = isInt && bytes_[pos_] == '0';
-                ++pos_;
+        if (_pos < _bytes.size() && _bytes[_pos] == '.') {
+            ++_pos;
+            while (_pos < _bytes.size() && isDigit(_bytes[_pos])) {
+                isInt = isInt && _bytes[_pos] == '0';
+                ++_pos;
             }
         }
-        if (pos_ < bytes_.size() && (bytes_[pos_] == 'e' || bytes_[pos_] == 'E')) {
+        if (_pos < _bytes.size() && (_bytes[_pos] == 'e' || _bytes[_pos] == 'E')) {
             isInt = false;
-            ++pos_;
-            if (pos_ < bytes_.size() && (bytes_[pos_] == '-' || bytes_[pos_] == '+')) {
-                ++pos_;
+            ++_pos;
+            if (_pos < _bytes.size() && (_bytes[_pos] == '-' || _bytes[_pos] == '+')) {
+                ++_pos;
             }
-            while (pos_ < bytes_.size() && isDigit(bytes_[pos_])) {
-                ++pos_;
+            while (_pos < _bytes.size() && isDigit(_bytes[_pos])) {
+                ++_pos;
             }
         }
-        const std::string_view token = bytes_.substr(start, pos_ - start);
+        const std::string_view token = _bytes.substr(start, _pos - start);
 
         if (isInt) {
             std::int64_t n = 0;
@@ -339,18 +338,18 @@ private:
 
     bool parseArray(JsonValue &out)
     {
-        if (++nesting_ > 1024) {
+        if (++_nesting > 1024) {
             return false;
         }
-        ++pos_;  // '['
+        ++_pos;  // '['
         out.type = JsonType::Array;
         eatSpace();
-        if (pos_ < bytes_.size() && bytes_[pos_] == ']') {
-            ++pos_;
-            --nesting_;
+        if (_pos < _bytes.size() && _bytes[_pos] == ']') {
+            ++_pos;
+            --_nesting;
             return true;
         }
-        while (pos_ < bytes_.size()) {
+        while (_pos < _bytes.size()) {
             eatSpace();
             JsonValue item;
             if (!parseValue(item)) {
@@ -358,38 +357,38 @@ private:
             }
             out.arr.push_back(std::move(item));
             eatSpace();
-            if (pos_ >= bytes_.size()) {
+            if (_pos >= _bytes.size()) {
                 return false;
             }
-            if (bytes_[pos_] == ']') {
-                ++pos_;
-                --nesting_;
+            if (_bytes[_pos] == ']') {
+                ++_pos;
+                --_nesting;
                 return true;
             }
-            if (bytes_[pos_] != ',') {
+            if (_bytes[_pos] != ',') {
                 return false;
             }
-            ++pos_;
+            ++_pos;
         }
         return false;
     }
 
     bool parseObject(JsonValue &out)
     {
-        if (++nesting_ > 1024) {
+        if (++_nesting > 1024) {
             return false;
         }
-        ++pos_;  // '{'
+        ++_pos;  // '{'
         out.type = JsonType::Object;
         eatSpace();
-        if (pos_ < bytes_.size() && bytes_[pos_] == '}') {
-            ++pos_;
-            --nesting_;
+        if (_pos < _bytes.size() && _bytes[_pos] == '}') {
+            ++_pos;
+            --_nesting;
             return true;
         }
-        while (pos_ < bytes_.size()) {
+        while (_pos < _bytes.size()) {
             eatSpace();
-            if (pos_ >= bytes_.size() || bytes_[pos_] != '"') {
+            if (_pos >= _bytes.size() || _bytes[_pos] != '"') {
                 return false;
             }
             std::u16string key;
@@ -397,16 +396,16 @@ private:
                 return false;
             }
             eatSpace();
-            if (pos_ >= bytes_.size() || bytes_[pos_] != ':') {
+            if (_pos >= _bytes.size() || _bytes[_pos] != ':') {
                 return false;
             }
-            ++pos_;
+            ++_pos;
             eatSpace();
             JsonValue value;
             if (!parseValue(value)) {
                 return false;
             }
-            // 重复键覆写原位：查找与 QJson unique-last 后一致取最后值
+            // 重复键覆写原位：查找取最后值
             bool replaced = false;
             for (auto &entry : out.obj) {
                 if (entry.first == key) {
@@ -419,31 +418,30 @@ private:
                 out.obj.emplace_back(std::move(key), std::move(value));
             }
             eatSpace();
-            if (pos_ >= bytes_.size()) {
+            if (_pos >= _bytes.size()) {
                 return false;
             }
-            if (bytes_[pos_] == '}') {
-                ++pos_;
-                --nesting_;
+            if (_bytes[_pos] == '}') {
+                ++_pos;
+                --_nesting;
                 return true;
             }
-            if (bytes_[pos_] != ',') {
+            if (_bytes[_pos] != ',') {
                 return false;
             }
-            ++pos_;
+            ++_pos;
             eatSpace();
-            // 严格面：尾逗号即错（qjsonparser ValueSeparator 后 EndObject
-            // 报 MissingObject）
-            if (pos_ < bytes_.size() && bytes_[pos_] == '}') {
+            // 严格面：尾逗号即错
+            if (_pos < _bytes.size() && _bytes[_pos] == '}') {
                 return false;
             }
         }
         return false;
     }
 
-    std::string_view bytes_;
-    std::size_t pos_ = 0;
-    int nesting_ = 0;
+    std::string_view _bytes;
+    std::size_t _pos = 0;
+    int _nesting = 0;
 };
 
 }  // namespace
@@ -465,8 +463,8 @@ bool jsonToBool(const JsonValue &v, bool defaultValue)
     return v.type == JsonType::Bool ? v.b : defaultValue;
 }
 
-// toInt：Int64 走 int32 往返校验；Double 走 convertDoubleTo<int> 精度
-// 回检（非精确整数面落默认值——NM12/PV8 定谳面）
+// toInt：Int64 走 int32 往返校验；Double 走精度回检
+// （非精确整数面落默认值）
 std::int32_t jsonToInt(const JsonValue &v, std::int32_t defaultValue)
 {
     if (v.type == JsonType::Int64) {
@@ -485,11 +483,10 @@ std::int32_t jsonToInt(const JsonValue &v, std::int32_t defaultValue)
     return defaultValue;
 }
 
-// toInteger 同面（qjsonvalue.cpp:725-745 convertDoubleTo<qint64> 语义）：
-// Int64 直接取值；Double 走精度回检——仅整数值且落在 int64 域才转换，
-// 非精确整数面落默认值（T25-T28 快照：2^53+1 精确/2.5 落默认）；串型/
-// 布尔/空值与其余类型落默认值。与 jsonToLongLong（toVariant().
-// toLongLong 语义，串型十进制消费）语义不同，二者并存
+// toInteger：Int64 直接取值；Double 走精度回检——仅整数值且落在 int64
+// 域才转换，非精确整数面落默认值（2^53+1 精确、2.5 落默认值）；串型/
+// 布尔/空值与其余类型落默认值。与 jsonToLongLong（串型十进制消费）
+// 语义不同，二者并存
 std::int64_t jsonToInteger(const JsonValue &v, std::int64_t defaultValue)
 {
     if (v.type == JsonType::Int64) {
@@ -502,8 +499,7 @@ std::int64_t jsonToInteger(const JsonValue &v, std::int64_t defaultValue)
     return defaultValue;
 }
 
-// qRound64 同面：qRound 半程离零 + int64 域检查；越界面不在矩阵内按 0
-// 承载并申报
+// qRound64：半程离零 + int64 域检查；越界面按 0 承载并申报
 std::int64_t qRound64(double d)
 {
     if (!std::isfinite(d) || d >= 9223372036854775808.0 || d < -9223372036854775808.0) {
@@ -513,8 +509,8 @@ std::int64_t qRound64(double d)
                     : static_cast<std::int64_t>(std::ceil(d - 0.5));
 }
 
-// toVariant().toLongLong 同面：整数精确；双精度 qRound64 舍入；字符串
-// 十进制全串消费（QString::toLongLong 基面）；布尔 1/0；空值/其余 0
+// toLongLong 语义：整数精确；双精度 qRound64 舍入；字符串
+// 十进制全串消费；布尔 1/0；空值/其余 0
 std::int64_t jsonToLongLong(const JsonValue &v)
 {
     switch (v.type) {

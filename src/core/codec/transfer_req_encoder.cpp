@@ -5,11 +5,11 @@
 * @author  GridYard Team
 * @brief   传输请求帧十键出站纯 C++ 编码器实现
 *
-* 顶层键按旧 QJsonObject 字母序输出：empty_directories/files/
+* 顶层键按字母序输出：empty_directories/files/
 * is_directory/protocol_version/root_name/sender_device_id/sender_name/
 * session_id/total_bytes/total_files，文件项 file_index/relative_path/
 * sha256/size_bytes；字符串转义/UTF-8/孤立代理语义与块确认编码器共享
-* detail 原语（25 件已查收捕获原件逐字节对齐）；int64 std::to_chars
+* detail 原语（输出与块确认编码器逐字节一致）；int64 std::to_chars
 * 精确十进制不经浮点。成功产出必为完整非空 Compact JSON。
 */
 

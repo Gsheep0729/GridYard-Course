@@ -11,13 +11,15 @@
 
 #include "core/storage/sqlite_tx.h"
 
+#include <sqlite3.h>
+
 #include <cstdio>
 
 namespace gy::storage {
 
 // 构造并开启事务
 SqliteTx::SqliteTx(SqliteConn &conn)
-    : _conn(conn)
+    : _conn{conn}
 {
     if (auto result = _conn.exec("BEGIN IMMEDIATE"); !result.has_value()) {
         _beginError = result.error();

@@ -8,7 +8,7 @@
 * 发送端构造与接收端解码 DataChunk 20 字节大端头的纯 C++ 内部实现：
 * 固定 std::array<uint8_t,20> 编码与 std::optional 加 span 解码在全
 * u32/u64 值域总计 noexcept，无堆分配、无值域校验、无错误分支；帧头
-* 与载荷上限仍由 FrameCodecCore 负责，写序与旧 QDataStream 逐字节一致。
+* 与载荷上限仍由 FrameCodecCore 负责，写序为固定大端，与既有线格式一致。
 */
 
 #pragma once
@@ -21,7 +21,7 @@
 
 namespace gy::core {
 
-// DataChunk 20 字节头 DTO：四字段无符号原宽（与旧 quint32/quint64 同域）
+// DataChunk 20 字节头 DTO：四字段无符号原宽
 struct DataChunkHeaderDto {
     std::uint32_t fileIndex = 0;    // 文件索引
     std::uint64_t offset = 0;       // 文件内字节偏移

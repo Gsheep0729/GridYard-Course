@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""课程版源码风格守卫：覆盖七条可自动判定的红线。
+"""课程版源码风格守卫：覆盖十二条可自动判定的红线。
 
 1. 客户端源码不得引入 Qt 网络类符号（网络由 Asio 承担）；
 2. 文件头之外的注释不得出现 @brief/@param/@return 等类内 Doxygen 标签；
@@ -9,7 +9,12 @@
 5. QML/JS 不得出现 MouseArea，交互统一用 TapHandler 等输入处理器；
 6. QML property 名必须以小写字母开头，不得以下划线开头；
 7. QML/JS 的 JavaScript 变量只允许 let 与 const，property var 是类型
-   声明而非变量，不在此列。
+   声明而非变量，不在此列；
+8. 信号槽连接只用函数指针语法，禁 SIGNAL/SLOT 宏；
+9. lambda connect 必须带上下文对象，禁三参数形态；
+10. 重写虚函数必须同时写 virtual 与 override；
+11. 指针初始化使用 nullptr，禁 NULL 与字面 0；
+12. 不使用 connectSlotsByName 按对象名自动连接。
 
 判定前先把每一行拆成「代码」与「注释」两部分：注释里出现的类名不算引用，
 字符串里的文字不算注释，因此引号与注释两侧都不会互相误判。`#if 0` 区域内
@@ -76,6 +81,22 @@ RE_MOUSE_AREA = re.compile(r"\bMouseArea\b")
 RE_PRIVATE_PROPERTY = re.compile(r"\bproperty\s+[A-Za-z_][\w.]*\s+(_[A-Za-z_]\w*)")
 # JavaScript 变量声明只认 let/const；property var 是类型，不是变量声明
 RE_VAR_STATEMENT = re.compile(r"\bvar\s+[A-Za-z_$]")
+# 信号槽只认函数指针语法，SIGNAL/SLOT 宏不允许出现
+RE_SIGNAL_MACRO = re.compile(r"\b(SIGNAL|SLOT)\s*\(")
+# 自动连接按对象名匹配，本仓一律显式 connect
+RE_CONNECT_SLOTS_BY_NAME = re.compile(r"\bconnectSlotsByName\s*\(")
+# 指针初始化用 nullptr；NULL 记号整体禁用
+RE_NULL_TOKEN = re.compile(r"\bNULL\b")
+RE_POINTER_ZERO_INIT = re.compile(
+    r"(?<!\breturn\s)(?<!\bdelete\s)\b[A-Za-z_]\w*(?:::\w+)*(?:\s*<[^;{}()]*>)?"
+    r"\s*\*\s*[A-Za-z_]\w*\s*=\s*(?:NULL|0)\b"
+)
+# 重写虚函数必须 virtual 与 override 双写
+RE_OVERRIDE = re.compile(r"\boverride\b")
+RE_VIRTUAL = re.compile(r"\bvirtual\b")
+RE_CONNECT_CALL = re.compile(r"\bconnect\s*\(")
+# 声明边界：遇到分号或花括号即认为上一段声明结束
+RE_DECLARATION_BREAK = re.compile(r"[;{}]")
 
 
 def lex_line(line: str, in_block_comment: bool):
@@ -350,6 +371,87 @@ def check_qml_script(relative: Path, code_lines: list) -> list:
     return errors
 
 
+def call_arguments(text: str, open_index: int):
+    """从 text 的左括号位置起切出顶层逗号分隔的实参列表，未闭合时返回 None"""
+    depth = 0
+    arguments = []
+    current = []
+    index = open_index
+    while index < len(text):
+        char = text[index]
+        if char == "(":
+            depth += 1
+            if depth == 1:
+                index += 1
+                continue
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                arguments.append("".join(current))
+                return arguments
+        elif char == "," and depth == 1:
+            arguments.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    return None
+
+
+def declaration_text(live_lines: list, position: int) -> str:
+    """向前回溯到声明边界，拼出包含 position 行的整段声明文字"""
+    text = live_lines[position][1]
+    back = position - 1
+    while back >= 0 and not RE_DECLARATION_BREAK.search(live_lines[back][1]):
+        text = live_lines[back][1] + " " + text
+        back -= 1
+    return text
+
+
+def check_cpp_audit(relative: Path, code_lines: list) -> list:
+    """C++ 专属规则：信号槽宏、lambda 上下文、虚函数双写与指针初始化"""
+    errors = []
+    live = live_code_lines(code_lines)
+    for position, (number, code) in enumerate(live):
+        if RE_SIGNAL_MACRO.search(code):
+            errors.append(
+                f"{relative}:{number}: 使用 SIGNAL/SLOT 宏，改用函数指针 connect: {code}"
+            )
+        if RE_CONNECT_SLOTS_BY_NAME.search(code):
+            errors.append(
+                f"{relative}:{number}: 使用 connectSlotsByName 自动连接，改为显式 connect: {code}"
+            )
+        if RE_NULL_TOKEN.search(code) or RE_POINTER_ZERO_INIT.search(code):
+            errors.append(
+                f"{relative}:{number}: 指针初始化不得使用 NULL 或 0，应使用 nullptr: {code}"
+            )
+        if RE_OVERRIDE.search(code) and not RE_VIRTUAL.search(declaration_text(live, position)):
+            errors.append(
+                f"{relative}:{number}: 重写虚函数缺少 virtual，应同时写 virtual 与 override: {code}"
+            )
+    for position, (number, code) in enumerate(live):
+        if not RE_CONNECT_CALL.search(code):
+            continue
+        text = code
+        following = position + 1
+        while text.count("(") > text.count(")") and following < len(live):
+            text += " " + live[following][1]
+            following += 1
+        match = RE_CONNECT_CALL.search(text)
+        arguments = call_arguments(text, text.index("(", match.start()))
+        if arguments is None:
+            continue
+        for index, argument in enumerate(arguments):
+            if argument.strip().startswith("["):
+                if index < 3:
+                    errors.append(
+                        f"{relative}:{number}: lambda connect 缺少上下文对象，应在信号后传 this: {code}"
+                    )
+                break
+    return errors
+
+
 def check_file(path: Path, root: Path) -> list:
     """扫描单个文件，返回违规描述列表"""
     errors = []
@@ -385,6 +487,9 @@ def check_file(path: Path, root: Path) -> list:
         if RE_DOXYGEN_TAG.search(comment) or RE_DOXYGEN_TAG.search(stray):
             detail = (comment.strip() or stray)
             errors.append(f"{relative}:{number}: 类内出现 Doxygen 标签，改用 // 说明: {detail}")
+
+    if path.suffix in {".h", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx"}:
+        errors.extend(check_cpp_audit(relative, code_lines))
 
     if path.suffix in {".qml", ".js"}:
         errors.extend(check_qml_script(relative, code_lines))

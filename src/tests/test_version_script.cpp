@@ -94,6 +94,7 @@ private slots:
     void malformedVersionFails();
 };
 
+// 四处一致且日志条目齐备时通过
 void VersionScriptTest::consistentTreePasses()
 {
     QVERIFY2(!QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty(),
@@ -109,6 +110,7 @@ void VersionScriptTest::consistentTreePasses()
     QVERIFY(output.contains(QStringLiteral("v0.1.0")));
 }
 
+// 单处声明漂移即失败，并指摘到文件
 void VersionScriptTest::driftingDeclarationFails()
 {
     QTemporaryDir sandbox;
@@ -121,6 +123,7 @@ void VersionScriptTest::driftingDeclarationFails()
     QVERIFY(output.contains(QStringLiteral("src/client/main.cpp")));
 }
 
+// 缺少对应日志条目即失败
 void VersionScriptTest::missingChangelogEntryFails()
 {
     QTemporaryDir sandbox;
@@ -133,6 +136,7 @@ void VersionScriptTest::missingChangelogEntryFails()
     QVERIFY(output.contains(QStringLiteral("CHANGELOG.md")));
 }
 
+// 非三段数字版本不被接受
 void VersionScriptTest::malformedVersionFails()
 {
     QTemporaryDir sandbox;

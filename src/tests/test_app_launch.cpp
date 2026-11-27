@@ -50,6 +50,7 @@ private slots:
     void standaloneFixtureRejected();
 };
 
+// 版本输出的文字与退出码
 void AppLaunchTest::versionFlagPrintsVersion()
 {
     QProcess process;
@@ -64,6 +65,7 @@ void AppLaunchTest::versionFlagPrintsVersion()
     QCOMPARE(output, QStringLiteral("GridYard %1").arg(QStringLiteral(GRIDYARD_VERSION)));
 }
 
+// 用法说明也应在无显示服务时正常退出
 void AppLaunchTest::helpFlagExitsZero()
 {
     QProcess process;

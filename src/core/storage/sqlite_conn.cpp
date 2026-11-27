@@ -5,11 +5,12 @@
 * @author  GridYard Team
 * @brief   SQLite3 C API RAII 连接封装实现
 *
-* 连接参数与旧 QSqlDatabase 实现逐字一致：外键、WAL、NORMAL 同步、
-* 五秒忙等待，保证纯 C++ 版打开同一文件时的行为完全等价。
+* 连接参数与既有实现保持一致：外键、WAL、NORMAL 同步、五秒忙等待。
 */
 
 #include "core/storage/sqlite_conn.h"
+
+#include <sqlite3.h>
 
 namespace gy::storage {
 
@@ -17,7 +18,7 @@ namespace gy::storage {
 std::expected<SqliteConn, StorageError> SqliteConn::open(const std::string &path)
 {
     sqlite3 *db = nullptr;
-    // 打开标志与 QSqlDatabase 默认等价：读写创建
+    // 打开标志：读写创建
     const int rc = sqlite3_open_v2(path.c_str(), &db,
                                    SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
     if (rc != SQLITE_OK) {
@@ -38,7 +39,7 @@ std::expected<SqliteConn, StorageError> SqliteConn::open(const std::string &path
 
 // 构造函数，接管已打开句柄的所有权
 SqliteConn::SqliteConn(sqlite3 *db)
-    : _db(db)
+    : _db{db}
 {
 }
 
@@ -53,7 +54,7 @@ SqliteConn::~SqliteConn()
 
 // 移动构造，接管句柄后置空来源
 SqliteConn::SqliteConn(SqliteConn &&other) noexcept
-    : _db(other._db)
+    : _db{other._db}
 {
     other._db = nullptr;
 }
@@ -115,7 +116,7 @@ StorageError SqliteConn::lastError(const std::string &context) const
 // 应用所有线程都需要的 SQLite 连接参数
 SqlResult SqliteConn::applyPragmas()
 {
-    // 与旧 QSqlDatabase 实现相同的四条 PRAGMA，顺序保持一致
+    // 四条 PRAGMA 顺序固定，升级时不得调换
     const char *pragmas[] = {
         "PRAGMA foreign_keys = ON",
         "PRAGMA journal_mode = WAL",

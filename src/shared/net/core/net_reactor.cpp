@@ -74,7 +74,7 @@ void startupWinsockOnce()
 // 托管（service destroy 负责 CloseHandle），条目析构只解除套接字关联。
 struct NetReactor::WatchEntry {
     explicit WatchEntry(boost::asio::io_context &context)
-        : handle(context)
+        : handle{context}
     {
     }
 
@@ -101,7 +101,7 @@ struct NetReactor::WatchEntry {
 
 struct NetReactor::WatchEntry {
     explicit WatchEntry(boost::asio::io_context &context)
-        : descriptor(context)
+        : descriptor{context}
     {
     }
 

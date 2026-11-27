@@ -12,6 +12,8 @@
 
 #include "core/storage/sqlite_stmt.h"
 
+#include <sqlite3.h>
+
 #include <chrono>
 #include <thread>
 

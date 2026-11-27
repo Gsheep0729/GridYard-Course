@@ -24,7 +24,7 @@
 #include <utility>
 
 namespace {
-constexpr std::size_t kBufferSize = 4 * 1024 * 1024;  // 与主仓读取缓冲一致
+constexpr std::size_t kBufferSize = 4 * 1024 * 1024;  // 与接收端读取块同一量级
 }
 
 // 保持同一个打开文件用于摘要与后续读取，避免文件名替换改变来源

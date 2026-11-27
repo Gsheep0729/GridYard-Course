@@ -25,7 +25,7 @@
 #include <string>
 #include <vector>
 
-#include "net_reactor.h"
+namespace gy::net { class NetReactor; }
 
 namespace gy::net {
 

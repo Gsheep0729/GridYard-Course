@@ -22,7 +22,7 @@
 #include <memory>
 #include <string>
 
-#include "net_reactor.h"
+namespace gy::net { class NetReactor; }
 
 namespace gy::net {
 

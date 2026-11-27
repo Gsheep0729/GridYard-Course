@@ -12,10 +12,13 @@
 
 #pragma once
 
-#include <sqlite3.h>
-
 #include <expected>
 #include <string>
+
+// 存储层共用的 SQLite 句柄前置声明：本头不再包含 sqlite3.h，
+// 语句封装经包含本头获得语句句柄声明
+struct sqlite3;
+struct sqlite3_stmt;
 
 namespace gy::storage {
 

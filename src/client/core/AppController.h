@@ -43,8 +43,8 @@ private:
     QML_SINGLETON
     Q_PROPERTY(QString applicationName READ applicationName NOTIFY applicationNameChanged)
     Q_PROPERTY(QString applicationVersion READ applicationVersion NOTIFY applicationVersionChanged)
-    Q_PROPERTY(QString localDeviceName READ localDeviceName CONSTANT)
-    Q_PROPERTY(QString localEndpointText READ localEndpointText CONSTANT)
+    Q_PROPERTY(QString localDeviceName READ localDeviceName NOTIFY localDeviceNameChanged)
+    Q_PROPERTY(QString localEndpointText READ localEndpointText NOTIFY localEndpointTextChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList localInstances READ localInstances NOTIFY localInstancesChanged)
     Q_PROPERTY(QVariantList instanceList READ instanceList NOTIFY instanceListChanged)
@@ -86,7 +86,7 @@ private:
     Q_PROPERTY(bool transferBusy READ transferBusy NOTIFY transferChanged)
     Q_PROPERTY(bool offerPending READ offerPending NOTIFY transferChanged)
     Q_PROPERTY(QString historyWarning READ historyWarning NOTIFY historyWarningChanged)
-    Q_PROPERTY(int listenPort READ listenPort CONSTANT)
+    Q_PROPERTY(int listenPort READ listenPort NOTIFY listenPortChanged)
     Q_PROPERTY(quint64 transferProcessed READ transferProcessed NOTIFY transferChanged)
     Q_PROPERTY(quint64 transferTotal READ transferTotal NOTIFY transferChanged)
 
@@ -263,6 +263,9 @@ public:
 signals:
     void applicationNameChanged();
     void applicationVersionChanged();
+    void localDeviceNameChanged();
+    void localEndpointTextChanged();
+    void listenPortChanged();
     void devicesChanged();
     void localInstancesChanged();
     void instanceListChanged();
@@ -328,6 +331,7 @@ private:
     void requestRestart();
 
     int _instance{0};  // 启动时确定的实例编号
+    QString _localDeviceName;  // 启动时解析的主机名
     bool _developerEnabled{false};  // 已保存的开关
     bool _fixture{false};  // 本进程是否为自动拉起的测试实例
     std::unique_ptr<InstanceConfig> _config{nullptr};  // 实例配置及路径

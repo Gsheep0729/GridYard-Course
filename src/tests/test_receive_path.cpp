@@ -37,12 +37,14 @@ private slots:
     void inspectionIsReadOnly();
 };
 
+// 拼接规则：主目录下固定两级子目录
 void ReceivePathTest::pathUnderHome()
 {
     const std::filesystem::path home{"/tmp/gridyard-home-sample"};
     QCOMPARE(ReceiveDirectory::defaultRootPathUnder(home), home / "GridYard" / "document");
 }
 
+// 隔离主目录下取值正确且目录不存在
 void ReceivePathTest::pathFromHomeEnvironment()
 {
     QTemporaryDir sandbox;
@@ -62,10 +64,11 @@ void ReceivePathTest::pathFromHomeEnvironment()
     }
 
     QCOMPARE(actual, expected);
-    // 只读构造不能留下目录：本步约定绝不自动建目录
+    // 只读构造不能留下目录：构造只读，不自动建目录
     QVERIFY2(!std::filesystem::exists(expected.parent_path()), "构造过程不应创建任何目录");
 }
 
+// 显式路径原样保存，构造不访问文件系统
 void ReceivePathTest::rootPathIsStoredAsGiven()
 {
     const std::filesystem::path given{"/tmp/gridyard-demo/receive"};
@@ -74,6 +77,7 @@ void ReceivePathTest::rootPathIsStoredAsGiven()
     QVERIFY(!std::filesystem::exists(given));
 }
 
+// 四类查询及刷新不修改路径对象
 void ReceivePathTest::inspectionIsReadOnly()
 {
     QTemporaryDir sandbox;

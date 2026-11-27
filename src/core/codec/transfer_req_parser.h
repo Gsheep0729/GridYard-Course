@@ -3,16 +3,13 @@
 * @version 8.3.0
 * @date    2026-11-14
 * @author  GridYard Team
-* @brief   传输请求帧入站解析纯 C++ 核心（旧 QJson 语义等价实现）
+* @brief   传输请求帧入站解析纯 C++ 核心
 *
-* FileReceiverWorker::handleTransferRequest 解析域的纯 C++ 内部实现：
-* JSON 接受集、数字两级存储（int64 域整数字面量精确承载）、取值转换
-* （toInt 精度回检默认值、toVariant 精确或舍入、非数型默认值）、重复键
-* 后胜与路径安全归一判定，均按 req-oracle-r2 全绿快照 113 行对账并以
-* Qt 6.11.1 源码逐面锚定（qjsonparser/qjsonvalue/qvariant/qdir），
-* 非 Qt 源码复制。字段以 UTF-16 码元承载，跨层无损携带 NUL 与孤立
-* 代理；错误枚举数值与协议错误码对齐，供桥接层直映。生产 worker 换
-* bridge 调用属乙批，本层不改变任何生产调用点。
+* 传输请求帧的解析域实现：JSON 接受集、数字两级存储（int64 域整数
+* 字面量精确承载）、取值转换（toInt 精度回检默认值、精确整数、非数型
+* 默认值）、重复键后胜与路径安全归一判定，以协议字段约定和发送端的
+* 实际序列化行为为准。字段以 UTF-16 码元承载，跨层无损携带 NUL 与
+* 孤立代理；错误枚举数值与协议错误码对齐。
 */
 
 #pragma once
@@ -32,10 +29,9 @@ struct TransferReqParsedFile {
     std::u16string sha256;        // 摘要原文（解析域无校验）
 };
 
-// 入站解析结果：错误数值与 gy::protocol::ErrorCode 对齐（2003/3001-3004）；
-// 三个必串提取面在过根对象检查后即填充（含必串判空失败点，供乙批映射
-// 响应帧 session_id 陈旧态语义）；其余提取面按 worker 成员赋值序渐进
-// 填充，成功出口为全量终态
+// 入站解析结果：错误数值与协议错误码对齐（2003/3001-3004）；三个必串
+// 字段在根对象检查后即填充（含必串判空失败点，供上层映射响应帧
+// session_id 陈旧态语义）；其余字段按固定顺序渐进填充
 struct TransferReqParsed {
     // 错误分类：数值与协议错误码一一对应（Success=0 对齐）
     enum class Error {
@@ -60,8 +56,8 @@ struct TransferReqParsed {
 };
 
 // 解析传输请求 JSON：bytes 为完整帧载荷（UTF-8）。拒绝时 rejected=true
-// 且 error 非 Success；成功出口提取面为全量终态。与
-// QJsonDocument::fromJson 同契约：资源耗尽类异常向外传播，不内吞
+// 且 error 非 Success；成功出口提取面为全量终态。资源耗尽类异常向外
+// 传播，不内吞
 TransferReqParsed parseTransferReq(std::string_view bytes);
 
 }  // namespace gy::core

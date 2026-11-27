@@ -13,6 +13,7 @@
 */
 
 #include "core/tcp_socket_core.h"
+#include "core/net_reactor.h"
 
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/post.hpp>
@@ -41,7 +42,7 @@ namespace {
 constexpr size_t kReceiveChunkBytes = 64 * 1024;  // 单次读取块大小
 
 #ifdef _WIN32
-// Windows 分支：无 socklen_t，Winsock 地址长度参数为 int（尖兵报告 N16）
+// Windows 分支：无 socklen_t，Winsock 地址长度参数为 int
 using socklen_t = int;
 #endif
 
@@ -81,7 +82,7 @@ TcpSocketCore::TcpSocketCore(NetReactor &reactor)
     , _socket{reactor.engineContext()}
     , _strand{reactor.engineContext().get_executor()}
     , _alive{std::make_shared<std::atomic_bool>(true)}
-    , _readChunk(std::make_shared<std::vector<uint8_t>>(kReceiveChunkBytes))
+    , _readChunk{std::make_shared<std::vector<uint8_t>>(kReceiveChunkBytes)}
 {
 }
 
@@ -97,7 +98,7 @@ TcpSocketCore::~TcpSocketCore()
         return;
     }
     // 引擎运行中的外线程析构：投递到 strand 关闭并等待生效，
-    // 返回后不再有本对象的派发在途（对齐旧注销屏障语义）
+    // 返回后不再有本对象的派发在途
     std::latch done(1);
     boost::asio::post(_strand, [this, &done] {
         boost::system::error_code ec;
@@ -180,7 +181,7 @@ bool TcpSocketCore::adoptOnEngine(int descriptor)
     }
     if (ec) {
 #ifdef _WIN32
-        // Windows 分支：套接字关闭为 closesocket（尖兵报告 N7）
+        // Windows 分支：套接字关闭为 closesocket
         ::closesocket(static_cast<SOCKET>(descriptor));
 #else
         ::close(descriptor);
@@ -226,7 +227,7 @@ int64_t TcpSocketCore::bytesAvailable() const
     int64_t total = bufferedBytes();
     if (_fd >= 0) {
 #ifdef _WIN32
-        // Windows 分支：FIONREAD 经 ioctlsocket，出参为 u_long*（尖兵报告 N10）
+        // Windows 分支：FIONREAD 经 ioctlsocket，出参为 u_long*
         u_long pending = 0;
         if (::ioctlsocket(static_cast<SOCKET>(_fd), FIONREAD, &pending) == 0 && pending > 0) {
             total += pending;

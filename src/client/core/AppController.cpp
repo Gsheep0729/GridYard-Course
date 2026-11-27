@@ -46,8 +46,8 @@
 
 namespace {
 
-AppController *g_controller = nullptr;
-bool g_restartRequested = false;  // 关闭开发者模式后要求进程重启
+AppController *controllerInstance = nullptr;
+bool restartRequested = false;  // 关闭开发者模式后要求进程重启
 
 // 判断点分十进制 IPv4 是否合法，不借助网络类
 bool isIpv4Address(const QString &address)
@@ -77,6 +77,8 @@ AppController::AppController(QObject *parent)
     , _receiveDesk{std::make_unique<ReceiveDesk>(*_receiveDirectory)}
 {
     openHistory();
+    _localDeviceName = QSysInfo::machineHostName();
+    if (_localDeviceName.isEmpty()) _localDeviceName = QStringLiteral("GridYard");
     _developerEnabled = _config->developerEnabled();
     // 草稿从已保存值起步，打开设置前不会误报未保存修改
     _settingsDraftPath = receiveRootPath();
@@ -215,14 +217,14 @@ AppController::~AppController()
 // 进程内唯一实例，首次调用时完成装配并加载窗口
 AppController *AppController::singleton()
 {
-    if (g_controller == nullptr) {
+    if (controllerInstance == nullptr) {
         // 先登记实例再初始化界面：QML 加载期间单例会回调 create()，
         // 此时必须拿到同一对象而不是再次装配
-        g_controller = new AppController{qApp};
-        QQmlEngine::setObjectOwnership(g_controller, QQmlEngine::CppOwnership);
-        g_controller->initializeUi();
+        controllerInstance = new AppController{qApp};
+        QQmlEngine::setObjectOwnership(controllerInstance, QQmlEngine::CppOwnership);
+        controllerInstance->initializeUi();
     }
-    return g_controller;
+    return controllerInstance;
 }
 
 // QML 单例工厂，转交给 singleton() 保证两侧同一对象
@@ -245,11 +247,10 @@ QString AppController::applicationVersion() const
     return QCoreApplication::applicationVersion();
 }
 
-// 本机名称与发送侧自报名取同一来源，保证两端看到的是同一身份
+// 本机名称启动时解析并缓存，与发送侧自报名同一来源
 QString AppController::localDeviceName() const
 {
-    const auto name = QSysInfo::machineHostName();
-    return name.isEmpty() ? QStringLiteral("GridYard") : name;
+    return _localDeviceName;
 }
 
 // 汇总实例身份与监听端口，供左栏与偏好设置页头展示
@@ -886,7 +887,7 @@ void AppController::stopChildInstances()
 // 请求按正常关窗流程退出，让在途任务仍能走既有确认框
 void AppController::requestRestart()
 {
-    g_restartRequested = true;
+    restartRequested = true;
     if (_engine && !_engine->rootObjects().isEmpty()) {
         if (auto *window = qobject_cast<QWindow *>(_engine->rootObjects().front())) {
             window->close();
@@ -897,13 +898,13 @@ void AppController::requestRestart()
 }
 
 // 用户在确认框里取消时作废重启，开关已落盘为关不影响一致性
-void AppController::cancelRestart() { g_restartRequested = false; }
+void AppController::cancelRestart() { restartRequested = false; }
 
 // 取走并清除重启标志，进程入口据此决定是否拉起新进程
 bool AppController::takeRestartRequest()
 {
-    const bool requested = g_restartRequested;
-    g_restartRequested = false;
+    const bool requested = restartRequested;
+    restartRequested = false;
     return requested;
 }
 
@@ -1106,14 +1107,14 @@ QString AppController::transferBytes() const
 }
 // 展示当前处理比例
 double AppController::transferRatio() const { return _progress.ratio(); }
-// 已处理字节数，供卡片按主仓样式格式化
+// 已处理字节数，供卡片按统一格式显示
 quint64 AppController::transferProcessed() const { return _progress.processed(); }
-// 声明总字节数，供卡片按主仓样式格式化
+// 声明总字节数，供卡片按统一格式显示
 quint64 AppController::transferTotal() const { return _progress.total(); }
 // 返回发送输入错误
 QString AppController::sendError() const { return _sendError; }
 
-// 把本地化状态词归入稳定阶段标识，供任务卡按主仓配色取色
+// 把本地化状态词归入稳定阶段标识，供任务卡按统一配色取色
 QString AppController::transferPhase() const
 {
     if (_transferState == tr("等待对方确认") || _transferState == tr("等待确认")) return QStringLiteral("waiting_confirm");
@@ -1225,8 +1226,8 @@ bool AppController::uiReady() const
 // 显式拆解组合根，使引擎先于应用对象析构
 void AppController::shutdown()
 {
-    delete g_controller;
-    g_controller = nullptr;
+    delete controllerInstance;
+    controllerInstance = nullptr;
 }
 
 // 建引擎并加载主窗口，重复调用直接返回
