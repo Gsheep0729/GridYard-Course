@@ -1,6 +1,6 @@
 /**
 * @file    data_chunk_codec_core.cpp
-* @version 8.3.0
+* @version 1.2.0
 * @date    2026-11-14
 * @author  GridYard Team
 * @brief   DataChunk 20字节定宽大端头编解码实现

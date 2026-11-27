@@ -1,6 +1,6 @@
 /**
 * @file    transfer_req_parser.cpp
-* @version 8.3.0
+* @version 1.2.0
 * @date    2026-11-14
 * @author  GridYard Team
 * @brief   传输请求帧入站解析纯 C++ 核心实现

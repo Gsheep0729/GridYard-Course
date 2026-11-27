@@ -1,6 +1,6 @@
 /**
  * @file    Toast.qml
- * @version 7.19.0
+ * @version 1.2.0
  * @date 2026-11-16
  * @author  GridYard Team
  * @brief   底部轻提示

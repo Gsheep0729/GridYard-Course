@@ -1,6 +1,6 @@
 /**
 * @file    frame_codec_core.h
-* @version 8.3.0
+* @version 1.2.0
 * @date    2026-11-14
 * @author  GridYard Team
 * @brief   纯 C++23 TLV 帧编解码器——不依赖任何 Qt 类型

@@ -1,6 +1,6 @@
 /**
 * @file    sqlite_conn.cpp
-* @version 7.26.1
+* @version 1.2.0
 * @date    2026-11-16
 * @author  GridYard Team
 * @brief   SQLite3 C API RAII 连接封装实现

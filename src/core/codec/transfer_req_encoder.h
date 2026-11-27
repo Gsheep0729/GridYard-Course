@@ -1,6 +1,6 @@
 /**
 * @file    transfer_req_encoder.h
-* @version 8.3.0
+* @version 1.2.0
 * @date    2026-11-14
 * @author  GridYard Team
 * @brief   传输请求帧十键出站纯 C++ 编码器

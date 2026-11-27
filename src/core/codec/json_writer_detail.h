@@ -1,6 +1,6 @@
 /**
 * @file    json_writer_detail.h
-* @version 8.3.0
+* @version 1.2.0
 * @date    2026-11-14
 * @author  GridYard Team
 * @brief   核心出站编码器共享的 JSON 字符串/整数写出原语

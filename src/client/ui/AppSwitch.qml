@@ -1,6 +1,6 @@
 /**
  * @file    AppSwitch.qml
- * @version 8.2.1
+ * @version 1.2.0
  * @date 2026-11-12
  * @author  GridYard Team
  * @brief   统一开关控件

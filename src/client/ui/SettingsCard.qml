@@ -1,6 +1,6 @@
 /**
  * @file    SettingsCard.qml
- * @version 8.2.1
+ * @version 1.2.0
  * @date 2026-11-12
  * @author  GridYard Team
  * @brief   设置对话框的分组卡片外壳

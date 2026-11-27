@@ -1,6 +1,6 @@
 /**
 * @file    json_value_core.h
-* @version 8.3.0
+* @version 1.2.0
 * @date    2026-11-14
 * @author  GridYard Team
 * @brief   JSON 值模型与访问器纯 C++ 核心（编解码共享原语）

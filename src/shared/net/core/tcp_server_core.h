@@ -1,6 +1,6 @@
 /**
 * @file    tcp_server_core.h
-* @version 8.2.0
+* @version 1.2.0
 * @date    2026-11-12
 * @author  GridYard Team
 * @brief   纯 POSIX TCP 监听服务器——accept 回调驱动，不依赖 Qt 事件循环

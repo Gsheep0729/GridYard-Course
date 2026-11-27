@@ -1,6 +1,6 @@
 /**
 * @file    tcp_socket_core.cpp
-* @version 8.1.0
+* @version 1.2.0
 * @date    2026-11-12
 * @author  GridYard Team
 * @brief   纯 POSIX TCP 连接核心实现（Boost.Asio 引擎）

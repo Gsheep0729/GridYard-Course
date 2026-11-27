@@ -1,6 +1,6 @@
 /**
 * @file    net_reactor.cpp
-* @version 8.1.0
+* @version 1.2.0
 * @date    2026-11-12
 * @author  GridYard Team
 * @brief   单线程网络事件反应器实现（Boost.Asio 引擎）

@@ -1,6 +1,6 @@
 /**
 * @file    net_reactor.h
-* @version 8.2.0
+* @version 1.2.0
 * @date    2026-11-12
 * @author  GridYard Team
 * @brief   单线程网络事件反应器——纯 C++23，不依赖任何 Qt 类型

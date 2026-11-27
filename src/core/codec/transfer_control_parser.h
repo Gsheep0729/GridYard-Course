@@ -1,6 +1,6 @@
 /**
 * @file    transfer_control_parser.h
-* @version 8.3.0
+* @version 1.2.0
 * @date    2026-11-14
 * @author  GridYard Team
 * @brief   传输响应/块确认/取消帧入站解析纯 C++ 核心
