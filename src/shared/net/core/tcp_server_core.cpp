@@ -30,7 +30,7 @@
 
 #include <cerrno>
 #include <cstring>
-#include <latch>
+#include <future>
 #include <utility>
 
 namespace gy::net {
@@ -225,14 +225,12 @@ bool TcpServerCore::armAccept()
     if (_reactor.onReactorThread() || !_reactor.isRunning()) {
         return armAcceptOnEngine();
     }
-    std::latch done(1);
-    std::atomic_bool ok{false};
-    boost::asio::post(_strand, [this, &done, &ok] {
-        ok.store(armAcceptOnEngine());
-        done.count_down();
+    auto gate = std::make_shared<std::promise<bool>>();
+    auto accepted = gate->get_future();
+    boost::asio::post(_strand, [this, gate = std::move(gate)] {
+        gate->set_value(armAcceptOnEngine());
     });
-    done.wait();
-    return ok.load();
+    return accepted.get();
 }
 
 // 引擎线程内的接入挂接主体
@@ -325,12 +323,13 @@ void TcpServerCore::close()
     }
     // 外线程调用：投递到 strand 关闭并等待生效，返回后不再有本监听的
     // 派发在途（析构路径同构安全）
-    std::latch done(1);
-    boost::asio::post(_strand, [this, &done] {
+    auto done = std::make_shared<std::promise<void>>();
+    auto doneFuture = done->get_future();
+    boost::asio::post(_strand, [this, done = std::move(done)] {
         closeDescriptor();
-        done.count_down();
+        done->set_value();
     });
-    done.wait();
+    doneFuture.wait();
 }
 
 // 实际监听端口

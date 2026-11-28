@@ -31,7 +31,7 @@
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
 
-#include <latch>
+#include <future>
 
 #include <algorithm>
 #include <functional>
@@ -121,12 +121,12 @@ struct NetReactor::TimerEntry {
     std::function<void()> callback;                    // 到期回调
 };
 
-// 同步屏障登记：unwatchSync/dispatchSync 的任务与完成栅栏，
+// 同步屏障登记：unwatchSync/dispatchSync 的任务与完成闸门，
 // stop 后由清理方兜底执行，等待方永不悬死
 struct NetReactor::BarrierTask {
-    std::function<void()> work;        // 待执行任务
-    std::shared_ptr<std::latch> done;  // 完成栅栏
-    bool executed = false;             // 兜底执行防重复标志
+    std::function<void()> work;                  // 待执行任务
+    std::shared_ptr<std::promise<void>> done;    // 完成闸门
+    bool executed = false;                       // 兜底执行防重复标志
 };
 
 // 构造函数：创建 asio 引擎上下文
@@ -176,7 +176,7 @@ void NetReactor::stop()
     }
     _running.store(false);
     _ownThread = false;
-    _loopThreadId.store(0, std::memory_order_release);
+    _loopThreadId.store(0);
 }
 
 // 在当前线程运行主循环（独立服务进程模式）
@@ -291,7 +291,7 @@ void NetReactor::dispatchSync(std::function<void()> task)
 // 当前调用是否发生在 Reactor 线程
 bool NetReactor::onReactorThread() const
 {
-    const uint64_t loopId = _loopThreadId.load(std::memory_order_acquire);
+    const uint64_t loopId = _loopThreadId.load();
     return loopId != 0 && loopId == threadIdValue(std::this_thread::get_id());
 }
 
@@ -309,9 +309,9 @@ boost::asio::io_context &NetReactor::engineContext()
 // 引擎线程入口：常驻工作守卫保持泵运转直到 stop
 void NetReactor::runEngine()
 {
-    _loopThreadId.store(threadIdValue(std::this_thread::get_id()), std::memory_order_release);
+    _loopThreadId.store(threadIdValue(std::this_thread::get_id()));
     _ioContext->run();
-    _loopThreadId.store(0, std::memory_order_release);
+    _loopThreadId.store(0);
 }
 
 // 把监听条目应用到引擎：已存在则原位更新（fd 复用窗口内两次 watch
@@ -602,13 +602,14 @@ void NetReactor::postBarrierAndWait(std::function<void()> work)
 {
     auto state = std::make_shared<BarrierTask>();
     state->work = std::move(work);
-    state->done = std::make_shared<std::latch>(1);
+    state->done = std::make_shared<std::promise<void>>();
+    auto doneFuture = state->done->get_future();
     {
         std::lock_guard<std::mutex> lock(_barrierMutex);
         _barriers.push_back(state);
     }
     boost::asio::post(*_ioContext, [this, state] { runBarrier(state); });
-    state->done->wait();
+    doneFuture.wait();
 }
 
 // 执行同步屏障任务并应答等待方
@@ -632,7 +633,7 @@ void NetReactor::runBarrier(std::shared_ptr<BarrierTask> state)
             // 静默吞掉任务异常，保持引擎线程存活
         }
     }
-    state->done->count_down();
+    state->done->set_value();
 }
 
 // 停机清理：引擎已停，此刻是监听表与任务表的唯一访问者
@@ -668,7 +669,7 @@ void NetReactor::clearAll()
                 } catch (...) {
                 }
             }
-            state->done->count_down();
+            state->done->set_value();
         }
     }
 }

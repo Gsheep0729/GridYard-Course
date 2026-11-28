@@ -32,7 +32,7 @@
 
 #include <algorithm>
 #include <cstring>
-#include <latch>
+#include <future>
 #include <utility>
 
 namespace gy::net {
@@ -99,13 +99,14 @@ TcpSocketCore::~TcpSocketCore()
     }
     // 引擎运行中的外线程析构：投递到 strand 关闭并等待生效，
     // 返回后不再有本对象的派发在途
-    std::latch done(1);
-    boost::asio::post(_strand, [this, &done] {
+    auto done = std::make_shared<std::promise<void>>();
+    auto doneFuture = done->get_future();
+    boost::asio::post(_strand, [this, done = std::move(done)] {
         boost::system::error_code ec;
         _socket.close(ec);
-        done.count_down();
+        done->set_value();
     });
-    done.wait();
+    doneFuture.wait();
     _fd = -1;
 }
 
@@ -120,14 +121,12 @@ bool TcpSocketCore::adopt(int descriptor)
         return adoptOnEngine(descriptor);
     }
     // 外线程接管：投递到 strand 执行并等待生效，保证接管期间无并发事件
-    std::latch done(1);
-    std::atomic_bool ok{false};
-    boost::asio::post(_strand, [this, descriptor, &done, &ok] {
-        ok.store(adoptOnEngine(descriptor));
-        done.count_down();
+    auto gate = std::make_shared<std::promise<bool>>();
+    auto adopted = gate->get_future();
+    boost::asio::post(_strand, [this, descriptor, gate = std::move(gate)] {
+        gate->set_value(adoptOnEngine(descriptor));
     });
-    done.wait();
-    return ok.load();
+    return adopted.get();
 }
 
 // 在所属事件线程异步连接数字地址
@@ -321,12 +320,13 @@ void TcpSocketCore::abort()
         closeSocket();
         return;
     }
-    std::latch done(1);
-    boost::asio::post(_strand, [&done, closeSocket] {
+    auto done = std::make_shared<std::promise<void>>();
+    auto doneFuture = done->get_future();
+    boost::asio::post(_strand, [closeSocket, done = std::move(done)] {
         closeSocket();
-        done.count_down();
+        done->set_value();
     });
-    done.wait();
+    doneFuture.wait();
 }
 
 // 对端地址文本
