@@ -3,9 +3,10 @@
 * @version 0.2.2
 * @date    2026-11-16
 * @author  GridYard Team
-* @brief   传输终态的异步存储与查询
+* @brief   传输终态的同步存储与查询
 *
-* 单线程持有连接，写入和查询按投递顺序执行。
+* 连接由创建线程独占，写入和查询在调用线程内联执行；生产路径把调用
+* 集中到客户端的存储 Worker，由排队顺序保持原先后关系。
 */
 
 #pragma once
@@ -33,18 +34,18 @@ public:
     using ErrorCallback = std::function<void(const std::string &)>;
     using QueryCallback = std::function<void(std::optional<HistoryRecord>, const std::string &)>;
 
-    // 启动持有数据库连接的线程
+    // 在调用线程打开数据库并初始化表结构，失败经回调报告
     TransferHistory(std::filesystem::path path, ErrorCallback error);
-    // 排空所有已投递任务后关闭连接
+    // 关闭连接，无线程可等待
     ~TransferHistory();
     TransferHistory(const TransferHistory &) = delete;
     TransferHistory &operator=(const TransferHistory &) = delete;
-    // 按会话标识保留首次终态
+    // 按会话标识保留首次终态，同步写入
     void write(HistoryRecord record);
-    // 在已投递写入之后查询指定会话
+    // 查询指定会话，回调在调用线程内联触发
     void query(std::string session, QueryCallback callback);
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> _impl;  // 队列与存储线程
+    std::unique_ptr<Impl> _impl;  // 连接与初始化结果
 };

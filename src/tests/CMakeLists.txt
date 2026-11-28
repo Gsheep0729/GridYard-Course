@@ -189,6 +189,7 @@ qt_add_qml_module(test_close_window
     VERSION 1.0
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/close_window_module"
     SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
+            ../client/core/StorageWorker.h ../client/core/StorageWorker.cpp
     QML_FILES ${close_qml_sources}
     RESOURCES ${close_icon_sources}
 )
@@ -202,6 +203,8 @@ add_executable(test_controller_transfer
     test_controller_transfer.cpp
     ../client/core/AppController.h
     ../client/core/AppController.cpp
+    ../client/core/StorageWorker.h
+    ../client/core/StorageWorker.cpp
 )
 target_include_directories(test_controller_transfer PRIVATE ${CMAKE_SOURCE_DIR}/client)
 target_link_libraries(test_controller_transfer PRIVATE gridyard_core Qt6::Quick Qt6::QuickControls2)
@@ -259,6 +262,7 @@ qt_add_qml_module(test_instance_poll
     VERSION 1.0
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/poll_module"
     SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
+            ../client/core/StorageWorker.h ../client/core/StorageWorker.cpp
     QML_FILES ${close_qml_sources}
     RESOURCES ${close_icon_sources}
 )

@@ -13,6 +13,7 @@
 #include "storage/InstanceConfig.h"
 #include "storage/InstanceRegistry.h"
 #include "storage/TransferHistory.h"
+#include "StorageWorker.h"
 #include "TransferService.h"
 
 #include <QCoreApplication>
@@ -63,12 +64,12 @@ public:
     static void poll(AppController *controller) { controller->pollInstances(); }
     // 模拟任务在途
     static void setBusy(AppController *controller, bool busy) { controller->_transferBusy = busy; }
-    // 经控制器自己的存储线程写一笔历史
-    static void writeHistory(AppController *controller, const HistoryRecord &record) { controller->_history->write(record); }
-    // 经控制器自己的存储线程查询
+    // 经控制器自己的存储 Worker 排队写一笔历史
+    static void writeHistory(AppController *controller, const HistoryRecord &record) { controller->_storageWorker->write(record); }
+    // 经控制器自己的存储 Worker 排队查询
     static void queryHistory(AppController *controller, const std::string &session, TransferHistory::QueryCallback callback)
     {
-        controller->_history->query(session, std::move(callback));
+        controller->_storageWorker->query(session, std::move(callback));
     }
 };
 

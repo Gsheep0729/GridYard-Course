@@ -9,6 +9,8 @@ qt_add_executable(appGridYard
 set(GRIDYARD_CLIENT_CORE_SOURCES
     core/AppController.h
     core/AppController.cpp
+    core/StorageWorker.h
+    core/StorageWorker.cpp
 )
 
 set(GRIDYARD_CLIENT_QML_FILES

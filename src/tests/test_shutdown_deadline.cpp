@@ -5,20 +5,23 @@
 * @author  GridYard Team
 * @brief   存储停机排空兜底测试
 *
-* 使用隔离子进程阻塞存储任务，验证兜底退出及错误提示。
+* 在子进程用测试线程阻塞一次历史查询，验证看门线程到期写出提示并
+* 以退出码 0 结束整个进程。
 */
 
 #include "storage/ShutdownDeadline.h"
 #include "storage/TransferHistory.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
-// 在子进程阻塞存储回调，检查看门线程能够结束整个进程
+// 在子进程阻塞查询回调，检查看门线程能够结束整个进程
 int main()
 {
     char root[] = "/tmp/gridyard-shutdown-XXXXXX";
@@ -33,15 +36,19 @@ int main()
         ::dup2(output[1], STDERR_FILENO);
         ::close(output[1]);
         auto history = std::make_unique<TransferHistory>(std::filesystem::path{root} / "history.sqlite", nullptr);
-        history->query("blocked", [fd = ready[1]](const auto &, const auto &) {
-            const char value = 'x';
-            if (::write(fd, &value, 1) != 1) std::_Exit(4);
-            for (;;) ::pause();
-        });
+        // 同步查询的回调在本线程内联执行，先报告已进入再永久阻塞
+        std::thread worker{[&history, fd = ready[1]] {
+            history->query("blocked", [fd](const auto &, const auto &) {
+                const char value = 'x';
+                if (::write(fd, &value, 1) != 1) std::_Exit(4);
+                for (;;) ::pause();
+            });
+        }};
         char value = 0;
         if (::read(ready[0], &value, 1) != 1 || value != 'x') std::_Exit(5);
         ShutdownDeadline deadline{std::chrono::milliseconds{100}};
-        history.reset();
+        // 模拟产品里等待存储线程排空，查库线程被回调卡住时永不返回
+        worker.join();
         std::_Exit(6);
     }
     ::close(output[1]);

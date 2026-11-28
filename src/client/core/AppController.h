@@ -28,13 +28,14 @@
 class QQmlEngine;
 class QJSEngine;
 class QQmlApplicationEngine;
+class QThread;
 class QTimer;
 class ReceiveDesk;
 class ReceiveDirectory;
 class InstanceConfig;
 class InstanceRegistry;
+class StorageWorker;
 class TransferService;
-class TransferHistory;
 
 class AppController : public QObject {
 private:
@@ -311,8 +312,8 @@ private:
     void refreshSelection();
     // 设备条目所在会话键，接收会话按文件会话标识生成
     static QString receiveKey(const QString &session);
-    // 建立历史存储，故障经信号提示界面
-    void openHistory();
+    // 创建存储 Worker 与所属线程，并打开历史数据库
+    void startStorage();
     // 两秒一轮：清过期、同步本机实例、按需拉起、消费打开请求
     void pollInstances();
     // 把注册表里存活的其他实例同步为本机测试条目
@@ -336,7 +337,8 @@ private:
     bool _fixture{false};  // 本进程是否为自动拉起的测试实例
     std::unique_ptr<InstanceConfig> _config{nullptr};  // 实例配置及路径
     std::unique_ptr<InstanceRegistry> _registry{nullptr};  // 本机实例注册表
-    std::unique_ptr<TransferHistory> _history{nullptr};  // 实例传输历史
+    std::unique_ptr<QThread> _storageThread{nullptr};  // 存储 Worker 的事件循环线程
+    StorageWorker *_storageWorker{nullptr};  // 历史读写 Worker，由 finished→deleteLater 回收
     QString _historyWarning;  // 最近存储故障
     std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
     QString _settingsDraftPath;  // 设置页未保存的接收路径

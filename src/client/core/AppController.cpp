@@ -19,6 +19,7 @@
 #include <QSet>
 #include <QSysInfo>
 #include <QTemporaryFile>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
 #include <QVariant>
@@ -36,6 +37,7 @@
 #include <vector>
 
 #include "ReceiveDesk.h"
+#include "StorageWorker.h"
 #include "TransferService.h"
 #include "storage/InstanceConfig.h"
 #include "storage/InstanceRegistry.h"
@@ -76,7 +78,7 @@ AppController::AppController(QObject *parent)
     , _receiveDirectory{std::make_unique<ReceiveDirectory>(_config->receivePath())}
     , _receiveDesk{std::make_unique<ReceiveDesk>(*_receiveDirectory)}
 {
-    openHistory();
+    startStorage();
     _localDeviceName = QSysInfo::machineHostName();
     if (_localDeviceName.isEmpty()) _localDeviceName = QStringLiteral("GridYard");
     _developerEnabled = _config->developerEnabled();
@@ -132,7 +134,7 @@ AppController::AppController(QObject *parent)
         if (terminal.result == TransferService::Result::Failed) record.reason = "传输失败";
         else if (terminal.result == TransferService::Result::Disconnected) record.reason = "连接中断";
         else if (terminal.result == TransferService::Result::TimedOut) record.reason = "传输超时";
-        _history->write(std::move(record));
+        _storageWorker->write(std::move(record));
     });
     _transfer->setTerminalCallback([this](const TransferService::Terminal &terminal) {
         postTransferTerminal(QString::fromStdU16String(terminal.session),
@@ -156,16 +158,23 @@ AppController::AppController(QObject *parent)
     refreshInstanceList();
 }
 
-// 建立历史存储，故障经信号提示界面
-void AppController::openHistory()
+// 创建存储 Worker 与所属线程，故障经信号提示界面
+void AppController::startStorage()
 {
-    _history = std::make_unique<TransferHistory>(_config->databasePath(), [this](const std::string &error) {
-        const auto detail = QString::fromStdString(error);
-        QMetaObject::invokeMethod(this, [this, detail] {
-            _historyWarning = tr("传输历史可能缺失：%1").arg(detail);
-            emit historyWarningChanged();
-        }, Qt::QueuedConnection);
+    _storageThread = std::make_unique<QThread>();
+    _storageWorker = new StorageWorker{_config->databasePath()};
+    _storageWorker->moveToThread(_storageThread.get());
+    // 删除连接先于线程启动建立，线程收尾时在 Worker 线程完成析构
+    connect(_storageThread.get(), &QThread::finished, _storageWorker, &QObject::deleteLater);
+    connect(_storageWorker, &StorageWorker::historyWarning, this, [this](const QString &detail) {
+        _historyWarning = tr("传输历史可能缺失：%1").arg(detail);
+        emit historyWarningChanged();
     });
+    connect(_storageWorker, &StorageWorker::queryFinished, this, &AppController::historyQueryResult,
+            Qt::QueuedConnection);
+    QMetaObject::invokeMethod(_storageWorker, [worker = _storageWorker] { worker->initialize(); },
+                              Qt::QueuedConnection);
+    _storageThread->start();
 }
 
 // 将业务线程的字节通知排队到界面线程
@@ -202,14 +211,18 @@ void AppController::postTransferTerminal(const QString &session, const QString &
     }, Qt::QueuedConnection);
 }
 
-// 先排空网络再销毁界面与其他对象
+// 先排空网络再限时停掉存储线程，最后销毁界面与其他对象
 AppController::~AppController()
 {
     _transfer.reset();
     {
         ShutdownDeadline deadline;
-        _history.reset();
+        // 槽内关闭再退出：已排队的历史写入先于关闭执行
+        QMetaObject::invokeMethod(_storageWorker, [worker = _storageWorker] { worker->closeAndQuit(); },
+                                  Qt::QueuedConnection);
+        _storageThread->wait();
     }
+    _storageWorker = nullptr;
     std::ofstream log{_config->logPath(), std::ios::app};
     log << "网络已停止\n";
 }
@@ -962,10 +975,11 @@ QString AppController::clearCache(bool includeStopped)
 {
     if (_transferBusy || _offerPending) return tr("有任务正在进行，暂时不能清空缓存。");
     // 数据库连接还在时删库会让后续写入落到已删除的文件上；
-    // 与析构同一口径限时排空，存储线程卡住时不让界面无限等待
+    // Worker 内同步关闭并保留限时兜底，存储线程卡住时不让界面无限等待
     {
         ShutdownDeadline deadline;
-        _history.reset();
+        QMetaObject::invokeMethod(_storageWorker, [worker = _storageWorker] { worker->close(); },
+                                  Qt::BlockingQueuedConnection);
     }
     const auto database = _config->databasePath();
     const auto logPath = _config->logPath();
@@ -999,7 +1013,8 @@ QString AppController::clearCache(bool includeStopped)
     _receiveDirectory = std::make_unique<ReceiveDirectory>(_config->receivePath());
     _receiveDesk = std::make_unique<ReceiveDesk>(*_receiveDirectory);
     _receiveDesk->refresh();
-    openHistory();
+    // 删除完成后由同一 Worker 重开，新库只含表结构
+    _storageWorker->reopen();
     _transfer->setDirectory(_config->receivePath());
     std::filesystem::create_directories(_config->receivePath(), error);
     error.clear();
@@ -1202,19 +1217,10 @@ void AppController::cancelTransfer()
 // 返回最近一次历史故障提示
 QString AppController::historyWarning() const { return _historyWarning; }
 
-// 通过存储队列查询，结果回到界面线程
+// 排队到存储 Worker，结果文字经信号回到界面线程
 void AppController::queryHistory(const QString &session)
 {
-    _history->query(session.toStdString(), [this](std::optional<HistoryRecord> record, const std::string &error) {
-        QString message;
-        if (!error.empty()) message = tr("查询失败：%1").arg(QString::fromStdString(error));
-        else if (!record) message = tr("未找到该会话。");
-        else message = tr("%1 · %2 · %3 字节 · %4 · %5")
-            .arg(QString::fromStdString(record->session), QString::fromStdString(record->name))
-            .arg(static_cast<qulonglong>(record->size))
-            .arg(QString::fromStdString(record->direction), QString::fromStdString(record->state));
-        QMetaObject::invokeMethod(this, [this, message] { emit historyQueryResult(message); }, Qt::QueuedConnection);
-    });
+    _storageWorker->queryText(session.toStdString());
 }
 
 // 根对象为空说明 QML 加载失败，入口据此避免进入无窗口的事件循环
