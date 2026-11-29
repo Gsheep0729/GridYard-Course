@@ -10,12 +10,14 @@
 
 #include "TransferService.h"
 #include "storage/TransferHistory.h"
+#include "support/poll_host.h"
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -79,6 +81,7 @@ int main()
     int otherHistory = 0;
     bool valid = true;
     int result = 0;
+    ThreadedTaskRunner runner;  // 文件任务必须离开状态线程
     {
         TransferHistory history{root / "history.sqlite", {}};
         {
@@ -86,7 +89,9 @@ int main()
             TransferService *receiverPtr = nullptr;
             TransferService receiver{0, target, [&](const auto &) { receiverPtr->decide(true); }, {}};
             receiverPtr = &receiver;
+            receiver.setBlockingTaskRunner([&runner](std::function<void()> work) { runner(std::move(work)); });
             TransferService sender{0, root, {}, {}};
+            sender.setBlockingTaskRunner([&runner](std::function<void()> work) { runner(std::move(work)); });
             sender.setTerminalCallback([&](const auto &terminal) {
                 std::lock_guard lock{mutex};
                 ++terminals;
@@ -142,6 +147,9 @@ int main()
                 released = true;
             }
             gateChanged.notify_all();
+            // 放行后先等文件任务全部结束，避免服务析构后仍有任务回投
+            const bool idle = runner.waitForIdle(5s);
+            if (!result && !idle) result = 15;
         }
         auto promise = std::make_shared<std::promise<std::optional<HistoryRecord>>>();
         auto future = promise->get_future();
@@ -156,6 +164,7 @@ int main()
         bool failed = false;
         bool unknown = false;
         TransferService sender{0, root, {}, {}};
+        sender.setBlockingTaskRunner([&runner](std::function<void()> work) { runner(std::move(work)); });
         sender.setTerminalCallback([&](const auto &terminal) {
             std::lock_guard lock{mutex};
             failed = terminal.result == TransferService::Result::Failed;
@@ -167,8 +176,12 @@ int main()
             changed.notify_all();
         });
         if (!result && !sender.send("127.0.0.1", 1, root / "missing", u"missing", u"device", u"sender")) result = 13;
-        std::unique_lock lock{mutex};
-        if (!result && !changed.wait_for(lock, 1500ms, [&] { return failed && unknown; })) result = 14;
+        {
+            std::unique_lock lock{mutex};
+            if (!result && !changed.wait_for(lock, 1500ms, [&] { return failed && unknown; })) result = 14;
+        }
+        // 服务销毁前等文件任务结束，避免任务回投到已析构的会话状态
+        if (!result && !runner.waitForIdle(5s)) result = 16;
     }
     std::filesystem::remove_all(root);
     return result;

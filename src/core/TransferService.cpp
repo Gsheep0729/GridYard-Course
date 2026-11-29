@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   单文件会话与 TCP 帧路由
 *
-* 网络线程投递事件，业务线程串行处理会话和文件读写。
+* 网络线程投递事件，业务线程串行处理会话，阻塞文件任务交执行器。
 */
 
 #include "TransferService.h"
@@ -28,9 +28,7 @@
 #include <future>
 #include <map>
 #include <mutex>
-#include <new>
 #include <set>
-#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -60,7 +58,7 @@ struct TransferService::Impl {
         bool sizeKnown{false};  // 是否取得真实大小
     };
     struct SizeState {
-        bool started{false};  // 是否已有文件线程负责取大小
+        bool started{false};  // 是否已有文件任务负责取大小
         bool resolved{false};  // 取值是否已经返回
         std::optional<std::uint64_t> size;  // 无值表示无法取得大小
         std::shared_ptr<HistoryItem> pending;  // 等待大小的原会话终态
@@ -80,11 +78,7 @@ struct TransferService::Impl {
     std::uint64_t generation{0};  // 每次准入使用不同代次
     bool preparingReceive{false};  // 接收文件正在创建
     std::shared_ptr<std::atomic_bool> cancelPreparation;  // 当前摘要准备的取消标记
-    struct FileTask {
-        std::thread thread;  // 文件任务线程
-        std::shared_ptr<std::atomic_bool> finished;  // 线程已完成文件任务
-    };
-    std::vector<FileTask> fileTasks;  // 尚未汇合的文件任务
+    BlockingTaskRunner blockingRunner;  // 阻塞文件任务执行器，空表示同线程
     std::vector<std::uint8_t> pending;  // 等待写队列空位的数据帧
     std::uint64_t pendingBytes{0};  // 待入队的数据字节数
     PeerId active{0};  // 当前任务的连接
@@ -106,7 +100,7 @@ struct TransferService::Impl {
     FileFailure *failureTail{nullptr};  // 文件任务失败队列末项
     bool queueStopped{false};  // 禁止继续投递
     std::atomic_bool stopping{false};  // 停机期间禁止建立新连接
-    std::thread worker;  // 会话和文件处理线程
+    std::thread worker;  // 会话处理线程
     TcpListener listener;  // 独立网络线程与监听器，先于业务状态销毁
 
     // 业务线程按顺序执行已投递的任务
@@ -169,48 +163,41 @@ struct TransferService::Impl {
         done.get();
     }
 
-    // 回收已结束的文件任务后启动新任务
-    bool startFileTask(std::function<void()> task, std::function<void()> onFailure)
+    // 递交阻塞文件任务，任务异常经失败队列回到业务线程
+    void startFileTask(std::function<void()> task, std::function<void()> onFailure)
     {
-        for (auto it = fileTasks.begin(); it != fileTasks.end();) {
-            if (it->finished->load()) {
-                it->thread.join();
-                it = fileTasks.erase(it);
-            } else ++it;
-        }
-        try {
-            auto finished = std::make_shared<std::atomic_bool>(false);
-            auto failure = std::make_shared<FileFailure>();
-            failure->task = std::move(onFailure);
-            fileTasks.emplace_back();
-            auto &entry = fileTasks.back();
-            entry.finished = finished;
+        auto failure = std::make_shared<FileFailure>();
+        failure->task = std::move(onFailure);
+        auto work = [this, task = std::move(task), failure] {
             try {
-                entry.thread = std::thread([this, task = std::move(task), failure = std::move(failure), finished] {
-                    try {
-                        task();
-                    } catch (...) {
-                        {
-                            std::lock_guard lock{queueMutex};
-                            failure->at = Clock::now();
-                            if (failureTail) failureTail->next = failure;
-                            else failureHead = failure;
-                            failureTail = failure.get();
-                        }
-                        queueReady.notify_one();
-                    }
-                    finished->store(true);
-                });
+                task();
             } catch (...) {
-                fileTasks.pop_back();
-                throw;
+                enqueueFailure(failure);
             }
-            return true;
-        } catch (const std::system_error &) {
-            return false;
-        } catch (const std::bad_alloc &) {
-            return false;
+        };
+        try {
+            auto runner = blockingRunner;  // 拷贝一份，避免归属线程切换时撕裂
+            if (!runner) {
+                work();  // 单线程托管：直接执行
+                return;
+            }
+            runner(std::move(work));
+        } catch (...) {
+            enqueueFailure(failure);
         }
+    }
+
+    // 将文件任务失败通知按到达时间追加到队列
+    void enqueueFailure(const std::shared_ptr<FileFailure> &failure)
+    {
+        {
+            std::lock_guard lock{queueMutex};
+            failure->at = Clock::now();
+            if (failureTail) failureTail->next = failure;
+            else failureHead = failure;
+            failureTail = failure.get();
+        }
+        queueReady.notify_one();
     }
 
     // 同一会话按终态发生顺序通知历史，不阻塞其他会话
@@ -512,14 +499,14 @@ struct TransferService::Impl {
                     size->started = true;
                     const auto source = completed.source;
                     auto measured = std::make_shared<std::optional<std::uint64_t>>();
-                    if (!startFileTask([this, size, source, measured] {
+                    startFileTask([this, size, source, measured] {
                         std::error_code ec;
                         const auto value = std::filesystem::file_size(source, ec);
                         if (!ec) *measured = value;
                         post([this, size, value, ec] {
                             completeSize(size, ec ? std::nullopt : std::optional<std::uint64_t>{value});
                         });
-                    }, [this, size, measured] { completeSize(size, *measured); })) completeSize(size, std::nullopt);
+                    }, [this, size, measured] { completeSize(size, *measured); });
                 }
             }
             flushHistory(completed.session);
@@ -570,8 +557,7 @@ TransferService::~TransferService()
 {
     _impl->stopping.store(true);
     _impl->listener.stopConnections();
-    std::vector<Impl::FileTask> fileTasks;
-    _impl->call([impl = _impl.get(), &fileTasks] {
+    _impl->call([impl = _impl.get()] {
         impl->offer = {};
         impl->result = {};
         if (impl->sending) impl->sending->disconnected();
@@ -581,9 +567,7 @@ TransferService::~TransferService()
         impl->sending.reset();
         impl->receiving.reset();
         impl->peers.clear();
-        fileTasks = std::move(impl->fileTasks);
     });
-    for (auto &task : fileTasks) task.thread.join();
     _impl->call([impl = _impl.get()] { impl->historyCallback = {}; });
     {
         std::lock_guard lock{_impl->queueMutex};
@@ -645,7 +629,7 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
         auto sizeState = impl->sizeState;
         sizeState->started = true;
         auto measured = std::make_shared<std::optional<std::uint64_t>>();
-        if (!impl->startFileTask([impl, address, port, file, session, senderId, senderName, generation, cancelled, sizeState, measured] {
+        impl->startFileTask([impl, address, port, file, session, senderId, senderName, generation, cancelled, sizeState, measured] {
             std::error_code ec;
             const auto size = std::filesystem::file_size(file, ec);
             if (!ec) *measured = size;
@@ -692,10 +676,7 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
             impl->completeSize(sizeState, *measured);
             if (impl->busy && impl->generation == generation && impl->terminal.outgoing)
                 impl->finish(Result::Failed, {});
-        })) {
-            sizeState->started = false;
-            impl->finish(Result::Failed, {});
-        }
+        });
     });
     return true;
 }
@@ -740,6 +721,14 @@ void TransferService::setOpenDispatcher(OpenDispatcher dispatcher)
     });
 }
 
+// 在业务线程更新阻塞文件任务执行器
+void TransferService::setBlockingTaskRunner(BlockingTaskRunner runner)
+{
+    _impl->call([impl = _impl.get(), runner = std::move(runner)]() mutable {
+        impl->blockingRunner = std::move(runner);
+    });
+}
+
 // 通过独立连接探测端点，不参与传输会话
 void TransferService::connectToHost(const std::string &address, std::uint16_t port,
                                     std::function<void(const std::string &)> callback)
@@ -777,7 +766,7 @@ bool TransferService::decide(bool accept)
         const auto generation = impl->generation;
         const auto id = impl->active;
         auto receiver = impl->receiving;
-        if (!impl->startFileTask([impl, receiver, generation, id] {
+        impl->startFileTask([impl, receiver, generation, id] {
             auto file = receiver->prepareFile();
             impl->post([impl, receiver, generation, id, file = std::move(file)] {
                 if (impl->stopping.load() || !impl->busy || impl->generation != generation
@@ -793,11 +782,7 @@ bool TransferService::decide(bool accept)
             if (impl->busy && impl->generation == generation && impl->active == id
                 && impl->receiving == receiver && impl->preparingReceive)
                 impl->finish(Result::Failed, {});
-        })) {
-            const auto response = receiver->decidePrepared({});
-            impl->write(id, responseType, response);
-            impl->finish(Result::Failed, {});
-        }
+        });
     });
     return applied;
 }

@@ -1,0 +1,34 @@
+/**
+* @file    FileWorker.cpp
+* @version 1.2.0
+* @date    2026-11-29
+* @author  GridYard Team
+* @brief   客户端文件线程的阻塞任务实现
+*
+* 非所属线程的调用投递到事件队列，任务按投递顺序在 Worker 线程执行。
+*/
+
+#include "FileWorker.h"
+
+#include <QMetaObject>
+#include <QThread>
+
+#include <utility>
+
+// 无状态 Worker，构造在装配线程完成
+FileWorker::FileWorker() = default;
+
+// 析构只释放自身，未执行任务由停机流程丢弃
+FileWorker::~FileWorker() = default;
+
+// 排队执行文件任务，所属线程内直接执行
+void FileWorker::execute(std::function<void()> work)
+{
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, work = std::move(work)]() mutable {
+            execute(std::move(work));
+        }, Qt::QueuedConnection);
+        return;
+    }
+    work();
+}

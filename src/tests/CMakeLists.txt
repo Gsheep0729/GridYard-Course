@@ -189,6 +189,7 @@ qt_add_qml_module(test_close_window
     VERSION 1.0
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/close_window_module"
     SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
+            ../client/core/FileWorker.h ../client/core/FileWorker.cpp
             ../client/core/StorageWorker.h ../client/core/StorageWorker.cpp
     QML_FILES ${close_qml_sources}
     RESOURCES ${close_icon_sources}
@@ -203,6 +204,8 @@ add_executable(test_controller_transfer
     test_controller_transfer.cpp
     ../client/core/AppController.h
     ../client/core/AppController.cpp
+    ../client/core/FileWorker.h
+    ../client/core/FileWorker.cpp
     ../client/core/StorageWorker.h
     ../client/core/StorageWorker.cpp
 )
@@ -262,6 +265,7 @@ qt_add_qml_module(test_instance_poll
     VERSION 1.0
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/poll_module"
     SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
+            ../client/core/FileWorker.h ../client/core/FileWorker.cpp
             ../client/core/StorageWorker.h ../client/core/StorageWorker.cpp
     QML_FILES ${close_qml_sources}
     RESOURCES ${close_icon_sources}

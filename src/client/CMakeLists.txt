@@ -9,6 +9,8 @@ qt_add_executable(appGridYard
 set(GRIDYARD_CLIENT_CORE_SOURCES
     core/AppController.h
     core/AppController.cpp
+    core/FileWorker.h
+    core/FileWorker.cpp
     core/StorageWorker.h
     core/StorageWorker.cpp
 )

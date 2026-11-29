@@ -34,6 +34,7 @@ class ReceiveDesk;
 class ReceiveDirectory;
 class InstanceConfig;
 class InstanceRegistry;
+class FileWorker;
 class StorageWorker;
 class TransferService;
 
@@ -314,6 +315,8 @@ private:
     static QString receiveKey(const QString &session);
     // 创建存储 Worker 与所属线程，并打开历史数据库
     void startStorage();
+    // 创建文件 Worker 与所属线程，承载阻塞文件任务
+    void startFileWorker();
     // 两秒一轮：清过期、同步本机实例、按需拉起、消费打开请求
     void pollInstances();
     // 把注册表里存活的其他实例同步为本机测试条目
@@ -339,6 +342,8 @@ private:
     std::unique_ptr<InstanceRegistry> _registry{nullptr};  // 本机实例注册表
     std::unique_ptr<QThread> _storageThread{nullptr};  // 存储 Worker 的事件循环线程
     StorageWorker *_storageWorker{nullptr};  // 历史读写 Worker，由 finished→deleteLater 回收
+    std::unique_ptr<QThread> _fileThread{nullptr};  // 文件 Worker 的事件循环线程
+    FileWorker *_fileWorker{nullptr};  // 阻塞文件任务 Worker，由 finished→deleteLater 回收
     QString _historyWarning;  // 最近存储故障
     std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
     QString _settingsDraftPath;  // 设置页未保存的接收路径

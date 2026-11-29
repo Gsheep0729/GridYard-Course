@@ -36,6 +36,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "FileWorker.h"
 #include "ReceiveDesk.h"
 #include "StorageWorker.h"
 #include "TransferService.h"
@@ -79,6 +80,7 @@ AppController::AppController(QObject *parent)
     , _receiveDesk{std::make_unique<ReceiveDesk>(*_receiveDirectory)}
 {
     startStorage();
+    startFileWorker();
     _localDeviceName = QSysInfo::machineHostName();
     if (_localDeviceName.isEmpty()) _localDeviceName = QStringLiteral("GridYard");
     _developerEnabled = _config->developerEnabled();
@@ -115,6 +117,10 @@ AppController::AppController(QObject *parent)
             }, Qt::QueuedConnection);
         },
         TransferService::ResultCallback{}, _config->logPath());
+    // 文件任务交给独立 Worker，网络与状态线程不再执行磁盘阻塞操作
+    _transfer->setBlockingTaskRunner([worker = _fileWorker](std::function<void()> work) {
+        worker->execute(std::move(work));
+    });
     _transfer->setProgressCallback([this](const std::u16string &id, std::uint64_t processed, std::uint64_t total) {
         postTransferProgress(QString::fromStdU16String(id), processed, total);
     });
@@ -177,6 +183,17 @@ void AppController::startStorage()
     _storageThread->start();
 }
 
+// 创建文件 Worker 与所属线程，承载阻塞文件任务
+void AppController::startFileWorker()
+{
+    _fileThread = std::make_unique<QThread>();
+    _fileWorker = new FileWorker;
+    _fileWorker->moveToThread(_fileThread.get());
+    // 删除连接先于线程启动建立，线程收尾时在 Worker 线程完成析构
+    connect(_fileThread.get(), &QThread::finished, _fileWorker, &QObject::deleteLater);
+    _fileThread->start();
+}
+
 // 将业务线程的字节通知排队到界面线程
 void AppController::postTransferProgress(const QString &session, quint64 processed, quint64 total)
 {
@@ -211,9 +228,16 @@ void AppController::postTransferTerminal(const QString &session, const QString &
     }, Qt::QueuedConnection);
 }
 
-// 先排空网络再限时停掉存储线程，最后销毁界面与其他对象
+// 先停文件任务与网络，再限时停掉存储线程，最后销毁界面与其他对象
 AppController::~AppController()
 {
+    // 先撤掉执行器并停掉文件线程，避免在途任务在服务析构后触碰会话状态
+    if (_transfer) _transfer->setBlockingTaskRunner({});
+    if (_fileThread) {
+        _fileThread->quit();
+        _fileThread->wait();
+    }
+    _fileWorker = nullptr;
     _transfer.reset();
     {
         ShutdownDeadline deadline;

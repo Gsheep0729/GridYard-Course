@@ -5,7 +5,8 @@
 * @author  GridYard Team
 * @brief   单文件传输的网络入口
 *
-* 会话状态和文件操作由独立业务线程持有，网络事件经队列投递。
+* 会话状态由独立业务线程持有，网络事件经队列投递，阻塞文件任务交
+* 注入的执行器处理。
 */
 
 #pragma once
@@ -46,13 +47,14 @@ public:
     using ProgressCallback = std::function<void(const std::u16string &, std::uint64_t, std::uint64_t)>;
     using ReceiptSender = std::function<bool(const std::function<bool()> &)>;
     using OpenDispatcher = std::function<void(std::function<void()>)>;
+    using BlockingTaskRunner = std::function<void(std::function<void()> work)>;
 
     // 回调在业务线程执行，界面操作须投递，析构须在其他线程完成
     // 创建监听器并配置接收目录与事件通知
     TransferService(std::uint16_t port, std::filesystem::path directory,
                     OfferCallback offer, ResultCallback result, std::filesystem::path logPath = {},
                     std::chrono::milliseconds idleTimeout = std::chrono::seconds{30});
-    // 排空业务线程并清理会话
+    // 排空业务线程并清理会话，销毁前须保证文件任务执行器已排空
     ~TransferService();
     TransferService(const TransferService &) = delete;
     TransferService &operator=(const TransferService &) = delete;
@@ -77,6 +79,8 @@ public:
     void setReceiptSender(ReceiptSender sender);
     // 配置连接打开通知的派发，延迟通知须在服务销毁前释放
     void setOpenDispatcher(OpenDispatcher dispatcher);
+    // 设置阻塞文件任务执行器，空执行器在本线程直接执行，执行器须在销毁前排空
+    void setBlockingTaskRunner(BlockingTaskRunner runner);
     // 测试连接可达性，结果由网络线程回调
     void connectToHost(const std::string &address, std::uint16_t port,
                        std::function<void(const std::string &)> callback);
