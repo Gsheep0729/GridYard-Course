@@ -41,13 +41,6 @@ namespace gy::net {
 
 namespace {
 
-// 线程标识折叠为 64 位整数（原子存取；碰撞概率可忽略，
-// 且碰撞后果仅是把外部调用误判为线程内调用，走直接执行路径）
-uint64_t threadIdValue(std::thread::id id)
-{
-    return static_cast<uint64_t>(std::hash<std::thread::id>{}(id));
-}
-
 #ifdef _WIN32
 
 // Windows 分支：进程级一次性 WSAStartup（引用计数持有至进程退出，事件对象与
@@ -176,10 +169,10 @@ void NetReactor::stop()
     }
     _running.store(false);
     _ownThread = false;
-    _loopThreadId.store(0);
+    _owner.store(std::thread::id{});
 }
 
-// 在当前线程运行主循环（独立服务进程模式）
+// 在当前线程运行主循环，阻塞直到 requestStop
 void NetReactor::run()
 {
     if (_running.exchange(true)) {
@@ -188,8 +181,36 @@ void NetReactor::run()
     if (_ioContext->stopped()) {
         _ioContext->restart();
     }
+    claimOwner();
     const auto guard = boost::asio::make_work_guard(*_ioContext);
-    runEngine();
+    _ioContext->run();
+    _owner.store(std::thread::id{});
+    _running.store(false);
+}
+
+// 非阻塞驱动一次引擎：首次调用即登记当前线程为归属线程
+std::size_t NetReactor::pollOnce()
+{
+    if (_ioContext->stopped()) {
+        return 0;  // 已停止：须先 restart 再轮询
+    }
+    claimOwner();
+    return _ioContext->poll();
+}
+
+// 停止引擎并注销归属线程（任意线程可调用）
+void NetReactor::requestStop()
+{
+    _ioContext->stop();
+    _running.store(false);
+    _owner.store(std::thread::id{});
+}
+
+// 重新启用已停止的引擎并登记当前线程
+void NetReactor::restart()
+{
+    _ioContext->restart();
+    claimOwner();
 }
 
 // 注册或更新 fd 监听
@@ -288,11 +309,11 @@ void NetReactor::dispatchSync(std::function<void()> task)
     postBarrierAndWait(std::move(task));
 }
 
-// 当前调用是否发生在 Reactor 线程
+// 当前调用是否发生在归属线程
 bool NetReactor::onReactorThread() const
 {
-    const uint64_t loopId = _loopThreadId.load();
-    return loopId != 0 && loopId == threadIdValue(std::this_thread::get_id());
+    const std::thread::id owner = _owner.load();
+    return owner != std::thread::id{} && owner == std::this_thread::get_id();
 }
 
 // 唤醒 Reactor 线程（asio 投递通道自带跨线程唤醒，保留入口兼容既有调用方）
@@ -309,9 +330,16 @@ boost::asio::io_context &NetReactor::engineContext()
 // 引擎线程入口：常驻工作守卫保持泵运转直到 stop
 void NetReactor::runEngine()
 {
-    _loopThreadId.store(threadIdValue(std::this_thread::get_id()));
+    claimOwner();
     _ioContext->run();
-    _loopThreadId.store(0);
+    _owner.store(std::thread::id{});
+}
+
+// 登记当前线程为引擎归属线程并标记运行
+void NetReactor::claimOwner()
+{
+    _owner.store(std::this_thread::get_id());
+    _running.store(true);
 }
 
 // 把监听条目应用到引擎：已存在则原位更新（fd 复用窗口内两次 watch

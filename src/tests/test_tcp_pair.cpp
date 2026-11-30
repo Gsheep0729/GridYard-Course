@@ -13,11 +13,13 @@
 #include "core/tcp_socket_core.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "检查失败：" << __LINE__ << '\n'; return 1; } } while (false)
@@ -26,6 +28,23 @@
 static bool ready(std::future<void> &future)
 {
     return future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+}
+
+// 限时停泵：线程 join 在时限内完成，超时直接退出，避免测试挂死
+static void stopBounded(gy::net::NetReactor &reactor)
+{
+    auto done = std::make_shared<std::promise<void>>();
+    auto completed = done->get_future();
+    std::thread stopper{[&reactor, done] {
+        reactor.stop();
+        done->set_value();
+    }};
+    if (completed.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        stopper.detach();
+        std::cerr << "检查失败：停泵超时" << '\n';
+        std::_Exit(1);
+    }
+    stopper.join();
 }
 
 // 两个独立实例相互连接并在关停后重新绑定
@@ -100,8 +119,8 @@ int main()
         secondServer.close();
         firstReactor.dispatchSync([&] { if (firstIncoming) firstIncoming->abort(); firstOutgoing.abort(); });
         secondReactor.dispatchSync([&] { if (secondIncoming) secondIncoming->abort(); secondOutgoing.abort(); });
-        firstReactor.stop();
-        secondReactor.stop();
+        stopBounded(firstReactor);
+        stopBounded(secondReactor);
         firstIncoming.reset();
         secondIncoming.reset();
     }};
@@ -136,7 +155,7 @@ int main()
     NetReactor failureReactor;
     TcpSocketCore failureSocket{failureReactor};
     failureReactor.start();
-    Cleanup failureCleanup{[&] { failureSocket.abort(); failureReactor.stop(); }};
+    Cleanup failureCleanup{[&] { failureSocket.abort(); stopBounded(failureReactor); }};
     failureReactor.dispatchSync([&] {
         failureSocket.connectToHost("127.0.0.1", firstPort, [&](const std::string &error) {
             failedConnection.set_value(error);

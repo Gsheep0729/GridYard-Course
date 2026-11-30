@@ -133,6 +133,12 @@ target_link_libraries(test_tcp_pair PRIVATE gridyard_network)
 add_test(NAME test_tcp_pair COMMAND test_tcp_pair)
 set_tests_properties(test_tcp_pair PROPERTIES TIMEOUT 30)
 
+# 非阻塞轮询驱动：归属线程、同步投递、停泵重启与阻塞循环退出
+add_executable(test_reactor_poll test_reactor_poll.cpp)
+target_link_libraries(test_reactor_poll PRIVATE gridyard_network)
+add_test(NAME test_reactor_poll COMMAND test_reactor_poll)
+set_tests_properties(test_reactor_poll PROPERTIES TIMEOUT 30)
+
 # 默认接收路径构造：只验证取值，不创建目录
 add_executable(test_receive_path test_receive_path.cpp)
 target_compile_features(test_receive_path PRIVATE cxx_std_23)

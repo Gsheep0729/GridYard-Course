@@ -10,15 +10,19 @@
 * 命令先于派发、注销屏障、定时任务先摘除再执行。对外 fd 的就绪
 * 监听经 asio 描述符等待实现，同一描述符对象天然承担 fd 复用后的代际隔离——
 * 摘除后旧对象上的事件按对象身份丢弃，绝不会派发到重新打开的同号 fd 上。
-* 所有回调在 Reactor 线程中同步触发，禁止在回调内阻塞。
-* 定时任务（scheduleAfter）由 asio 稳定时钟定时器驱动，到期后在 Reactor
-* 线程执行。
+* 所有回调在归属线程中同步触发，禁止在回调内阻塞。
+* 定时任务（scheduleAfter）由 asio 稳定时钟定时器驱动，到期后在归属线程执行。
+*
+* 驱动形式：start/stop 自建线程（保留至后续清理），run 阻塞调用线程，
+* pollOnce 由调用方非阻塞轮询。pollOnce 首次调用登记当前线程为归属线程；
+* requestStop 停止引擎并注销归属，restart 重新启用并登记当前线程。
 */
 
 #pragma once
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -64,8 +68,15 @@ public:
     void start();
     // 停止 Reactor 线程并等待退出（自有线程模式下有效）
     void stop();
-    // 在当前线程运行主循环（独立服务进程模式，main 直接调用阻塞执行）
+    // 在当前线程运行主循环，阻塞直到 requestStop（测试或独立托管进程）
     void run();
+    // 非阻塞驱动一次引擎，返回执行的处理函数数；首次调用登记当前线程为归属线程
+    std::size_t pollOnce();
+    // 任意线程：停止 run/pollOnce 的引擎并注销归属线程；
+    // 调用方须保证此后不再有外部线程处于同步投递等待中
+    void requestStop();
+    // 归属线程：重新启用已停止的引擎并登记当前线程
+    void restart();
 
     // 在任意线程调用：注册或更新 fd 的事件监听（events 为 Event 掩码组合）
     // generation：调用方维护的代际计数；同一 fd 再次 watch 即更新条目
@@ -93,9 +104,9 @@ public:
     // 泵归属对象；禁止与 stop 并发调用，禁止任务内自等待。
     void dispatchSync(std::function<void()> task);
 
-    // 事件泵是否在运行（start 后台线程或 run 前台循环）
+    // 事件泵是否在运行（start 后台线程、run 前台循环或 pollOnce 轮询）
     bool isRunning() const { return _running.load(); }
-    // 当前调用是否发生在 Reactor 线程（start 的泵线程或 run 的调用线程）
+    // 当前调用是否发生在归属线程（start 的泵线程、run 的调用线程或 pollOnce 的轮询线程）
     bool onReactorThread() const;
 
     // 唤醒 Reactor 线程（投递通道自带唤醒，保留为兼容空操作）
@@ -138,13 +149,15 @@ private:
 
     // 引擎线程入口（start 的后台线程与 run 的调用线程共用）
     void runEngine();
+    // 登记当前线程为引擎归属线程并标记运行
+    void claimOwner();
 
     std::unique_ptr<boost::asio::io_context> _ioContext;  // asio 引擎上下文
     std::thread                _thread;         // Reactor 线程（start 模式）
     std::atomic<bool>          _running{false};  // 主循环运行标志
     bool                       _ownThread = false;  // start 模式标志（stop 需 join）
     std::function<void()>      _releaseWork;  // 释放常驻工作以排空完成回调
-    std::atomic<uint64_t>      _loopThreadId{0};  // Reactor 线程标识（thread::id 哈希，0=未运行）
+    std::atomic<std::thread::id> _owner{};  // 引擎归属线程（默认序，空表示未登记）
 
     std::mutex                 _barrierMutex;   // 保护同步等待登记表
     std::vector<std::shared_ptr<BarrierTask>> _barriers;  // 在途同步屏障（stop 时兜底执行）
