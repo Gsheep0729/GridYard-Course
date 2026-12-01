@@ -30,21 +30,26 @@ static bool ready(std::future<void> &future)
     return future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
 }
 
-// 限时停泵：线程 join 在时限内完成，超时直接退出，避免测试挂死
-static void stopBounded(gy::net::NetReactor &reactor)
+// 等待 run 线程进入运行态
+static bool waitRunning(gy::net::NetReactor &reactor)
 {
-    auto done = std::make_shared<std::promise<void>>();
-    auto completed = done->get_future();
-    std::thread stopper{[&reactor, done] {
-        reactor.stop();
-        done->set_value();
-    }};
-    if (completed.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
-        stopper.detach();
-        std::cerr << "检查失败：停泵超时" << '\n';
+    const auto start = std::chrono::steady_clock::now();
+    while (!reactor.isRunning()) {
+        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(5)) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    return true;
+}
+
+// 限时等待 run 线程返回并汇合，超时直接退出，避免测试挂死
+static void joinBounded(std::thread &runner, std::future<void> &returned)
+{
+    if (returned.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        runner.detach();
+        std::cerr << "检查失败：run 线程退出超时" << '\n';
         std::_Exit(1);
     }
-    stopper.join();
+    runner.join();
 }
 
 // 两个独立实例相互连接并在关停后重新绑定
@@ -109,8 +114,20 @@ int main()
     const auto firstPort = firstServer.serverPort();
     const auto secondPort = secondServer.serverPort();
     CHECK(firstPort != secondPort);
-    firstReactor.start();
-    secondReactor.start();
+    std::promise<void> firstReturned;
+    std::promise<void> secondReturned;
+    auto firstReturnedFuture = firstReturned.get_future();
+    auto secondReturnedFuture = secondReturned.get_future();
+    std::thread firstRunner{[&] {
+        firstReactor.run();
+        firstReturned.set_value();
+    }};
+    std::thread secondRunner{[&] {
+        secondReactor.run();
+        secondReturned.set_value();
+    }};
+    CHECK(waitRunning(firstReactor));
+    CHECK(waitRunning(secondReactor));
     struct Cleanup {
         std::function<void()> close;
         ~Cleanup() { if (close) close(); }
@@ -119,8 +136,10 @@ int main()
         secondServer.close();
         firstReactor.dispatchSync([&] { if (firstIncoming) firstIncoming->abort(); firstOutgoing.abort(); });
         secondReactor.dispatchSync([&] { if (secondIncoming) secondIncoming->abort(); secondOutgoing.abort(); });
-        stopBounded(firstReactor);
-        stopBounded(secondReactor);
+        firstReactor.requestStop();
+        secondReactor.requestStop();
+        joinBounded(firstRunner, firstReturnedFuture);
+        joinBounded(secondRunner, secondReturnedFuture);
         firstIncoming.reset();
         secondIncoming.reset();
     }};
@@ -154,8 +173,18 @@ int main()
     auto cancelledFuture = cancelledConnection.get_future();
     NetReactor failureReactor;
     TcpSocketCore failureSocket{failureReactor};
-    failureReactor.start();
-    Cleanup failureCleanup{[&] { failureSocket.abort(); stopBounded(failureReactor); }};
+    std::promise<void> failureReturned;
+    auto failureReturnedFuture = failureReturned.get_future();
+    std::thread failureRunner{[&] {
+        failureReactor.run();
+        failureReturned.set_value();
+    }};
+    CHECK(waitRunning(failureReactor));
+    Cleanup failureCleanup{[&] {
+        failureReactor.dispatchSync([&] { failureSocket.abort(); });
+        failureReactor.requestStop();
+        joinBounded(failureRunner, failureReturnedFuture);
+    }};
     failureReactor.dispatchSync([&] {
         failureSocket.connectToHost("127.0.0.1", firstPort, [&](const std::string &error) {
             failedConnection.set_value(error);

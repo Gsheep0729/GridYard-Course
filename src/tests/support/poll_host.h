@@ -3,14 +3,16 @@
 * @version 1.2.0
 * @date    2026-11-29
 * @author  GridYard Team
-* @brief   测试用阻塞文件任务执行器
+* @brief   测试用事件泵宿主与阻塞文件任务执行器
 *
-* 在测试进程内为每次文件任务启动独立线程，保持「文件任务不挡状态
-* 线程且互不排队」的判据；析构前须汇合全部线程。
+* PollHost 在一个线程内循环调用注入的泵函数，替代生产环境的 QTimer；
+* ThreadedTaskRunner 为每次文件任务启动独立线程，保持「文件任务不挡
+* 状态线程且互不排队」的判据；析构前须汇合全部线程。
 */
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -18,6 +20,55 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+// 在测试线程内反复驱动注入的泵，析构时停止并汇合
+class PollHost {
+public:
+    // 空宿主，首次 add 时再建线程
+    PollHost() = default;
+
+    // 停止并汇合泵线程
+    ~PollHost() { stop(); }
+
+    // 追加一个泵函数并确保线程已启动
+    void add(std::function<std::size_t()> pump)
+    {
+        std::lock_guard lock{_mutex};
+        if (_stopped) return;
+        _pumps.push_back(std::move(pump));
+        if (!_thread.joinable()) _thread = std::thread{[this] { loop(); }};
+    }
+
+    // 停止泵线程并等待退出
+    void stop()
+    {
+        _stopped = true;
+        if (_thread.joinable()) _thread.join();
+    }
+
+private:
+    // 循环调用全部泵，空闲时让出 1 ms
+    void loop()
+    {
+        while (!_stopped.load()) {
+            std::vector<std::function<std::size_t()>> pumps;
+            {
+                std::lock_guard lock{_mutex};
+                pumps = _pumps;
+            }
+            bool worked = false;
+            for (auto &pump : pumps) {
+                if (pump && pump() != 0) worked = true;
+            }
+            if (!worked) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+    }
+
+    std::mutex _mutex;  // 保护泵列表
+    std::vector<std::function<std::size_t()>> _pumps;  // 注入的泵函数
+    std::thread _thread;  // 泵线程
+    std::atomic_bool _stopped{false};  // 停止标志
+};
 
 class ThreadedTaskRunner {
 public:

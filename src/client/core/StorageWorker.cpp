@@ -13,17 +13,26 @@
 #include <QMetaObject>
 #include <QThread>
 
+#include <fstream>
 #include <optional>
+#include <system_error>
 #include <utility>
 
-// 保存数据库路径，连接留到 initialize 在所属线程打开
-StorageWorker::StorageWorker(std::filesystem::path path)
+// 保存数据库与日志路径，连接留到 initialize 在所属线程打开
+StorageWorker::StorageWorker(std::filesystem::path path, std::filesystem::path logPath)
     : _path{std::move(path)}
+    , _logPath{std::move(logPath)}
 {
 }
 
 // 连接在成员析构时关闭
 StorageWorker::~StorageWorker() = default;
+
+// 装配线程：把 Worker 交给事件循环线程
+void StorageWorker::attachToThread(QThread *thread)
+{
+    moveToThread(thread);
+}
 
 // 在所属线程打开数据库，其他线程的调用排队执行
 void StorageWorker::initialize()
@@ -101,6 +110,22 @@ void StorageWorker::queryText(const std::string &session)
             .arg(QString::fromStdString(record->direction), QString::fromStdString(record->state));
         emit queryFinished(message);
     });
+}
+
+// 排队追加一行连接日志，日志写入与历史共用同一事件队列
+void StorageWorker::appendLog(std::string message)
+{
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, message = std::move(message)]() mutable {
+            appendLog(std::move(message));
+        }, Qt::QueuedConnection);
+        return;
+    }
+    if (_logPath.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(_logPath.parent_path(), ec);
+    std::ofstream out{_logPath, std::ios::app};
+    out << message << '\n';
 }
 
 // 关闭连接后请求线程退出，已排队的写入先于关闭执行

@@ -11,6 +11,7 @@
 #include "SendSession.h"
 #include "TransferService.h"
 #include "TcpListener.h"
+#include "support/poll_host.h"
 #include "codec/data_chunk_codec_core.h"
 #include "codec/frame_codec_core.h"
 #include "codec/transfer_control_parser.h"
@@ -62,7 +63,12 @@ int main()
             if (type == 0x0401 && gy::core::validTransferCancel(text, u"full")) acknowledged = true;
             changed.notify_all();
         }, {}};
-        TcpListener sender{0};
+        TcpListener sender;
+        if (!sender.listen(0)) return 12;
+        PollHost receiverHost;
+        receiverHost.add([&] { return receiver.poll(); });
+        PollHost senderHost;
+        senderHost.add([&] { return sender.pollOnce(); });
         sender.setCallbacks([&](auto id, const auto &, bool) {
             std::lock_guard lock{mutex};
             peer = id;

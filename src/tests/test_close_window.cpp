@@ -11,6 +11,8 @@
 
 #include "core/AppController.h"
 #include "TransferService.h"
+#include "TransferWorker.h"
+#include "support/poll_host.h"
 #include "storage/TransferHistory.h"
 
 #include <QCoreApplication>
@@ -48,7 +50,11 @@ public:
     // 保留控制器进度通知并在接收文件的业务边界加入测试屏障
     static void setProgress(AppController *controller, TransferService::ProgressCallback callback)
     {
-        controller->_transfer->setProgressCallback(std::move(callback));
+        QMetaObject::invokeMethod(controller->_transferWorker,
+                                  [worker = controller->_transferWorker, callback = std::move(callback)]() mutable {
+                                      worker->setProgressInterceptor(std::move(callback));
+                                  },
+                                  Qt::BlockingQueuedConnection);
     }
     // 将业务线程进度继续投递给界面
     static void postProgress(AppController *controller, const std::u16string &session, std::uint64_t processed,
@@ -202,6 +208,8 @@ int main(int argc, char *argv[])
         std::atomic<int> senderTerminal{0};
         std::atomic<bool> senderSaved{false};
         TransferService sender{0, std::filesystem::path{home.path().toStdString()}, {}, {}};
+        PollHost senderHost;
+        senderHost.add([&] { return sender.poll(); });
         sender.setTerminalCallback([&](const auto &terminal) {
             senderSaved = terminal.result == TransferService::Result::Saved;
             ++senderTerminal;
@@ -250,8 +258,11 @@ int main(int argc, char *argv[])
     {
         auto sender = std::make_unique<TransferService>(0, std::filesystem::path{home.path().toStdString()},
                                                         TransferService::OfferCallback{}, TransferService::ResultCallback{});
+        PollHost senderHost;
+        senderHost.add([&] { return sender->poll(); });
         if (!sender->send("127.0.0.1", 35100, fileName.toStdString(), u"disconnect-session", u"device", u"sender")) return 22;
         if (!waitUntil([&] { return controller->offerPending() && acceptDialog->property("visible").toBool(); })) return 23;
+        senderHost.stop();
         sender.reset();
         if (!waitUntil([&] { return disconnected == 1 && !acceptDialog->property("visible").toBool(); })
             || controller->offerPending() || controller->transferBusy() || !window->isVisible()) return 24;
@@ -259,6 +270,8 @@ int main(int argc, char *argv[])
     int result = 0;
     {
         TransferService sender{0, std::filesystem::path{home.path().toStdString()}, {}, {}};
+        PollHost senderHost;
+        senderHost.add([&] { return sender.poll(); });
         if (!sender.send("127.0.0.1", 35100, fileName.toStdString(), u"close-session", u"device", u"sender")) return 4;
         if (!waitUntil([&] { return controller->offerPending(); })) return 5;
         auto gate = std::make_shared<ProgressGate>();

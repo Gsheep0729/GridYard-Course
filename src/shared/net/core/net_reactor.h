@@ -13,9 +13,9 @@
 * 所有回调在归属线程中同步触发，禁止在回调内阻塞。
 * 定时任务（scheduleAfter）由 asio 稳定时钟定时器驱动，到期后在归属线程执行。
 *
-* 驱动形式：start/stop 自建线程（保留至后续清理），run 阻塞调用线程，
-* pollOnce 由调用方非阻塞轮询。pollOnce 首次调用登记当前线程为归属线程；
-* requestStop 停止引擎并注销归属，restart 重新启用并登记当前线程。
+* 驱动形式：run 阻塞调用线程，pollOnce 由调用方非阻塞轮询；两者首次进入
+* 即登记当前线程为归属线程。requestStop 停止引擎并注销归属，restart 重新
+* 启用并登记当前线程。
 */
 
 #pragma once
@@ -55,19 +55,15 @@ using EventCallback = std::function<void(int fd, uint32_t events)>;
 
 class NetReactor {
 public:
-    // 构造事件泵上下文（不启动线程，start 或 run 时才进入运行态）
+    // 构造事件泵上下文（不启动线程，run 或 pollOnce 时才进入运行态）
     NetReactor();
-    // 析构：确保引擎线程退出，未执行的投递任务随上下文一并销毁
+    // 析构：停止引擎并清理监听与投递任务；须在归属线程且无在途 run/poll 时调用
     ~NetReactor();
 
     // 含线程与 fd，拷贝移动语义均不安全
     NetReactor(const NetReactor &)            = delete;
     NetReactor &operator=(const NetReactor &) = delete;
 
-    // 启动 Reactor 线程（客户端进程模式，仅调用一次）
-    void start();
-    // 停止 Reactor 线程并等待退出（自有线程模式下有效）
-    void stop();
     // 在当前线程运行主循环，阻塞直到 requestStop（测试或独立托管进程）
     void run();
     // 非阻塞驱动一次引擎，返回执行的处理函数数；首次调用登记当前线程为归属线程
@@ -101,12 +97,12 @@ public:
     void cancelTimer(TimerId timerId);
     // 在 Reactor 线程同步执行任务并返回：外部线程投递并等待完成，
     // Reactor 线程内或泵未运行时直接执行。用于跨线程安全触碰
-    // 泵归属对象；禁止与 stop 并发调用，禁止任务内自等待。
+    // 泵归属对象；禁止与 requestStop 并发调用，禁止任务内自等待。
     void dispatchSync(std::function<void()> task);
 
-    // 事件泵是否在运行（start 后台线程、run 前台循环或 pollOnce 轮询）
+    // 事件泵是否在运行（run 前台循环或 pollOnce 轮询）
     bool isRunning() const { return _running.load(); }
-    // 当前调用是否发生在归属线程（start 的泵线程、run 的调用线程或 pollOnce 的轮询线程）
+    // 当前调用是否发生在归属线程（run 的调用线程或 pollOnce 的轮询线程）
     bool onReactorThread() const;
 
     // 唤醒 Reactor 线程（投递通道自带唤醒，保留为兼容空操作）
@@ -147,17 +143,14 @@ private:
     // 停机清理：摘除全部监听与定时任务、应答未完成的同步等待方
     void clearAll();
 
-    // 引擎线程入口（start 的后台线程与 run 的调用线程共用）
-    void runEngine();
+    // 归属线程标识（避免核心层出现线程对象）
+    using ThreadId = decltype(std::this_thread::get_id());
     // 登记当前线程为引擎归属线程并标记运行
     void claimOwner();
 
     std::unique_ptr<boost::asio::io_context> _ioContext;  // asio 引擎上下文
-    std::thread                _thread;         // Reactor 线程（start 模式）
     std::atomic<bool>          _running{false};  // 主循环运行标志
-    bool                       _ownThread = false;  // start 模式标志（stop 需 join）
-    std::function<void()>      _releaseWork;  // 释放常驻工作以排空完成回调
-    std::atomic<std::thread::id> _owner{};  // 引擎归属线程（默认序，空表示未登记）
+    std::atomic<ThreadId>      _owner{};  // 引擎归属线程（默认序，空表示未登记）
 
     std::mutex                 _barrierMutex;   // 保护同步等待登记表
     std::vector<std::shared_ptr<BarrierTask>> _barriers;  // 在途同步屏障（stop 时兜底执行）
@@ -167,8 +160,5 @@ private:
     std::unordered_map<int, std::unique_ptr<WatchEntry>> _watches;  // fd → 监听条目（仅 Reactor 线程）
     std::unordered_map<TimerId, std::shared_ptr<TimerEntry>> _timers;  // 生效中的定时任务（仅 Reactor 线程）
 };
-
-// 客户端进程共享的默认 Reactor 单例：首次访问自动 start，进程退出随静态析构 stop
-NetReactor &sharedReactor();
 
 }  // namespace gy::net

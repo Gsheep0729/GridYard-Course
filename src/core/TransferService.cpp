@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   单文件会话与 TCP 帧路由
 *
-* 网络线程投递事件，业务线程串行处理会话，阻塞文件任务交执行器。
+* 网络事件与投递任务都在归属线程串行处理，阻塞文件任务交执行器。
 */
 
 #include "TransferService.h"
@@ -22,7 +22,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <deque>
 #include <optional>
 #include <future>
@@ -87,9 +86,8 @@ struct TransferService::Impl {
     bool cancelling{false};  // 等待取消确认或保存回执
     using Clock = std::chrono::steady_clock;
     std::chrono::milliseconds idleTimeout;  // 无进展的最长等待时间
-    std::optional<Clock::time_point> deadline;  // 业务线程持有的无进展时限
+    std::optional<Clock::time_point> deadline;  // 归属线程持有的无进展时限
     std::mutex queueMutex;  // 保护业务任务队列
-    std::condition_variable queueReady;  // 唤醒业务线程
     std::deque<std::pair<Clock::time_point, std::function<void()>>> queue;  // 按到达时间处理的任务
     struct FileFailure {
         std::function<void()> task;  // 预先准备的失败通知
@@ -100,53 +98,56 @@ struct TransferService::Impl {
     FileFailure *failureTail{nullptr};  // 文件任务失败队列末项
     bool queueStopped{false};  // 禁止继续投递
     std::atomic_bool stopping{false};  // 停机期间禁止建立新连接
-    std::thread worker;  // 会话处理线程
-    TcpListener listener;  // 独立网络线程与监听器，先于业务状态销毁
+    using ThreadId = decltype(std::this_thread::get_id());  // 归属线程标识
+    std::atomic<ThreadId> owner{};  // 会话状态归属线程（默认序）
+    TcpListener listener;  // 事件泵、监听器与全部连接
 
-    // 业务线程按顺序执行已投递的任务
-    void run()
+    // 排空已就绪任务，按时间顺序合并普通队列与失败队列
+    std::size_t drainQueue()
     {
-        for (;;) {
-            std::function<void()> task;
-            {
-                std::unique_lock lock{queueMutex};
-                if (deadline) {
-                    queueReady.wait_until(lock, *deadline, [this] { return queueStopped || !queue.empty() || failureHead; });
-                } else {
-                    queueReady.wait(lock, [this] { return queueStopped || !queue.empty() || failureHead; });
-                }
-                if (queue.empty() && !failureHead && queueStopped) return;
-                if (failureHead && (queue.empty() || failureHead->at < queue.front().first)
-                    && (!deadline || failureHead->at < *deadline)) {
-                    auto failure = std::move(failureHead);
-                    failureHead = std::move(failure->next);
-                    if (!failureHead) failureTail = nullptr;
-                    task = std::move(failure->task);
-                } else if (!queue.empty() && (!deadline || queue.front().first < *deadline)) {
-                    task = std::move(queue.front().second);
-                    queue.pop_front();
-                }
-            }
-            if (task) task();
-            else if (deadline && Clock::now() >= *deadline) expire();
-        }
-    }
-
-    // 向业务线程投递短任务
-    void post(std::function<void()> task)
-    {
+        std::vector<std::pair<Clock::time_point, std::function<void()>>> tasks;
         {
             std::lock_guard lock{queueMutex};
-            if (queueStopped) return;
-            queue.emplace_back(Clock::now(), std::move(task));
+            tasks.reserve(queue.size());
+            auto it = queue.begin();
+            FileFailure *failure = failureHead.get();
+            while (it != queue.end() || failure) {
+                if (failure && (it == queue.end() || failure->at < it->first)) {
+                    tasks.emplace_back(failure->at, std::move(failure->task));
+                    failure = failure->next.get();
+                } else {
+                    tasks.push_back(std::move(*it));
+                    ++it;
+                }
+            }
+            queue.clear();
+            failureHead.reset();
+            failureTail = nullptr;
         }
-        queueReady.notify_one();
+        for (auto &[at, task] : tasks) {
+            (void)at;
+            if (!task) continue;
+            try {
+                task();
+            } catch (...) {
+                // 单条投递任务异常不终止归属线程
+            }
+        }
+        return tasks.size();
     }
 
-    // 同步查询业务状态，业务线程内允许直接调用
+    // 向归属线程投递短任务
+    void post(std::function<void()> task)
+    {
+        std::lock_guard lock{queueMutex};
+        if (queueStopped) return;
+        queue.emplace_back(Clock::now(), std::move(task));
+    }
+
+    // 同步查询会话状态，归属线程内允许直接调用
     void call(std::function<void()> task)
     {
-        if (std::this_thread::get_id() == worker.get_id()) {
+        if (std::this_thread::get_id() == owner.load()) {
             task();
             return;
         }
@@ -163,7 +164,7 @@ struct TransferService::Impl {
         done.get();
     }
 
-    // 递交阻塞文件任务，任务异常经失败队列回到业务线程
+    // 递交阻塞文件任务，任务异常经失败队列回到归属线程
     void startFileTask(std::function<void()> task, std::function<void()> onFailure)
     {
         auto failure = std::make_shared<FileFailure>();
@@ -197,7 +198,6 @@ struct TransferService::Impl {
             else failureHead = failure;
             failureTail = failure.get();
         }
-        queueReady.notify_one();
     }
 
     // 同一会话按终态发生顺序通知历史，不阻塞其他会话
@@ -232,13 +232,15 @@ struct TransferService::Impl {
         }
     }
 
-    // 建立网络线程到业务线程的事件投递
+    // 建立网络回调到归属线程的事件投递
     Impl(std::uint16_t port, std::filesystem::path path, OfferCallback onOffer, ResultCallback onResult,
          std::filesystem::path logPath, std::chrono::milliseconds timeout)
         : directory{std::move(path)}, offer{std::move(onOffer)}, result{std::move(onResult)},
-          idleTimeout{timeout}, listener{port, std::move(logPath)}
+          idleTimeout{timeout}
     {
-        worker = std::thread([this] { run(); });
+        (void)logPath;  // 连接日志由客户端注入出口，核心层不写文件
+        owner.store(std::this_thread::get_id());
+        listener.listen(port, false);
         listener.setCallbacks(
             [this](PeerId id, const std::string &, bool outgoing) {
                 post([this, id, outgoing] { opened(id, outgoing); });
@@ -418,6 +420,11 @@ struct TransferService::Impl {
             const auto response = receiving->chunk(payload);
             terminal.processed = receiving->received();
             if (progressCallback) progressCallback(terminal.session, terminal.processed, terminal.size);
+            // 关窗准入已在界面线程置位：本轮数据不再计入成功发布
+            if (stopping.load()) {
+                finish(Result::Failed, {});
+                return;
+            }
             if (!response.empty()) {
                 const bool saved = receiving->state() == ReceiveSession::State::Saved;
                 const auto path = receiving->savedPath();
@@ -552,29 +559,68 @@ TransferService::TransferService(std::uint16_t port, std::filesystem::path direc
 {
 }
 
-// 停止网络事件投递，排空业务线程并清理会话
+// 停止网络并清空会话；调用前须保证文件任务执行器已排空
 TransferService::~TransferService()
 {
-    _impl->stopping.store(true);
-    _impl->listener.stopConnections();
-    _impl->call([impl = _impl.get()] {
-        impl->offer = {};
-        impl->result = {};
-        if (impl->sending) impl->sending->disconnected();
-        if (impl->receiving) impl->receiving->disconnected();
-        if (impl->busy) impl->finish(Result::Failed, {});
-        impl->terminalCallback = {};
-        impl->sending.reset();
-        impl->receiving.reset();
-        impl->peers.clear();
-    });
-    _impl->call([impl = _impl.get()] { impl->historyCallback = {}; });
-    {
-        std::lock_guard lock{_impl->queueMutex};
-        _impl->queueStopped = true;
+    _impl->listener.requestStop();
+    shutdownSession();
+    _impl->listener.closeAll();
+    _impl->historyCallback = {};
+}
+
+// 归属线程：排空投递队列、驱动网络一次并检查无进展时限
+std::size_t TransferService::poll()
+{
+    _impl->owner.store(std::this_thread::get_id());
+    std::size_t worked = _impl->drainQueue();
+    worked += _impl->listener.pollOnce();
+    if (_impl->deadline && std::chrono::steady_clock::now() >= *_impl->deadline) {
+        _impl->expire();
+        ++worked;
     }
-    _impl->queueReady.notify_one();
-    _impl->worker.join();
+    return worked;
+}
+
+// 归属线程：只检查无进展时限，网络由外部单独驱动
+void TransferService::checkDeadline(std::chrono::steady_clock::time_point now)
+{
+    _impl->owner.store(std::this_thread::get_id());
+    if (_impl->deadline && now >= *_impl->deadline) _impl->expire();
+}
+
+// 归属线程：结束在途会话为失败并清空对外回调与连接表
+void TransferService::shutdownSession()
+{
+    _impl->stopping.store(true);
+    _impl->offer = {};
+    _impl->result = {};
+    if (_impl->sending) _impl->sending->disconnected();
+    if (_impl->receiving) _impl->receiving->disconnected();
+    if (_impl->busy) _impl->finish(Result::Failed, {});
+    _impl->terminalCallback = {};
+    _impl->sending.reset();
+    _impl->receiving.reset();
+    _impl->peers.clear();
+    std::lock_guard lock{_impl->queueMutex};
+    _impl->queueStopped = true;
+}
+
+// 归属线程：关闭监听与全部连接
+void TransferService::closeAll()
+{
+    _impl->listener.closeAll();
+}
+
+// 归属线程：停止反应堆引擎并注销归属
+void TransferService::requestStop()
+{
+    _impl->listener.requestStop();
+}
+
+// 归属线程：设置连接日志出口
+void TransferService::setLogSink(std::function<void(const std::string &)> sink)
+{
+    _impl->listener.setLogSink(std::move(sink));
 }
 
 // 返回监听失败说明
@@ -599,7 +645,7 @@ void TransferService::beginClose()
     _impl->stopping.store(true);
 }
 
-// 先占用单笔任务，再在业务线程计算摘要并连接
+// 先占用单笔任务，再在归属线程计算摘要并连接
 bool TransferService::send(const std::string &address, std::uint16_t port, const std::filesystem::path &file,
                            std::u16string session, std::u16string senderId, std::u16string senderName)
 {
@@ -681,7 +727,7 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
     return true;
 }
 
-// 在业务线程更新终态通知入口
+// 在归属线程更新终态通知入口
 void TransferService::setTerminalCallback(TerminalCallback callback)
 {
     _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
@@ -689,7 +735,7 @@ void TransferService::setTerminalCallback(TerminalCallback callback)
     });
 }
 
-// 在业务线程更新历史通知入口
+// 在归属线程更新历史通知入口
 void TransferService::setHistoryCallback(HistoryCallback callback)
 {
     _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
@@ -697,7 +743,7 @@ void TransferService::setHistoryCallback(HistoryCallback callback)
     });
 }
 
-// 在业务线程更新进度通知入口
+// 在归属线程更新进度通知入口
 void TransferService::setProgressCallback(ProgressCallback callback)
 {
     _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
@@ -705,7 +751,7 @@ void TransferService::setProgressCallback(ProgressCallback callback)
     });
 }
 
-// 在业务线程更新回执发送策略
+// 在归属线程更新回执发送策略
 void TransferService::setReceiptSender(ReceiptSender sender)
 {
     _impl->call([impl = _impl.get(), sender = std::move(sender)]() mutable {
@@ -713,7 +759,7 @@ void TransferService::setReceiptSender(ReceiptSender sender)
     });
 }
 
-// 在业务线程更新连接打开通知的派发策略
+// 在归属线程更新连接打开通知的派发策略
 void TransferService::setOpenDispatcher(OpenDispatcher dispatcher)
 {
     _impl->call([impl = _impl.get(), dispatcher = std::move(dispatcher)]() mutable {
@@ -721,7 +767,7 @@ void TransferService::setOpenDispatcher(OpenDispatcher dispatcher)
     });
 }
 
-// 在业务线程更新阻塞文件任务执行器
+// 在归属线程更新阻塞文件任务执行器
 void TransferService::setBlockingTaskRunner(BlockingTaskRunner runner)
 {
     _impl->call([impl = _impl.get(), runner = std::move(runner)]() mutable {
@@ -734,18 +780,6 @@ void TransferService::connectToHost(const std::string &address, std::uint16_t po
                                     std::function<void(const std::string &)> callback)
 {
     _impl->listener.connectToHost(address, port, std::move(callback), false);
-}
-
-// 排队的接收通知只展示仍在等待确认的原任务
-bool TransferService::currentOffer(std::uint64_t generation)
-{
-    bool current = false;
-    _impl->call([impl = _impl.get(), generation, &current] {
-        current = !impl->stopping.load() && impl->busy && impl->generation == generation
-            && impl->receiving && !impl->preparingReceive && !impl->cancelling
-            && impl->receiving->state() == ReceiveSession::State::Waiting;
-    });
-    return current;
 }
 
 // 将用户决定投递到会话所属线程
@@ -787,7 +821,7 @@ bool TransferService::decide(bool accept)
     return applied;
 }
 
-// 在业务线程取消指定会话并等待对端结果
+// 在归属线程取消指定会话并等待对端结果
 void TransferService::cancel(std::u16string session)
 {
     _impl->post([impl = _impl.get(), session = std::move(session)] {

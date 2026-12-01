@@ -10,6 +10,7 @@
 
 #include "SendSession.h"
 #include "TransferService.h"
+#include "support/poll_host.h"
 #include "codec/frame_codec_core.h"
 #include "codec/transfer_control_parser.h"
 
@@ -94,6 +95,10 @@ int main()
                 gateChanged.notify_all();
             }};
             senderPort = sender.port();
+            PollHost receiverHost;
+            receiverHost.add([&] { return receiver.poll(); });
+            PollHost senderHost;
+            senderHost.add([&] { return sender.poll(); });
             sender.setOpenDispatcher([&](std::function<void()> notify) {
                 std::lock_guard lock{gateMutex};
                 delayed = std::move(notify);
@@ -131,6 +136,8 @@ int main()
     {
         std::atomic<int> closedOffers{0};
         TransferService idle{0, target, [&](const auto &) { ++closedOffers; }, {}};
+        PollHost host;
+        host.add([&] { return idle.poll(); });
         if (!idle.error().empty() || !idle.beginCloseIfIdle()
             || idle.send("127.0.0.1", 1, root / "source", u"after-close", u"device", u"sender")) outcome = 22;
         const int peer = connectLocal(idle.port());
@@ -169,6 +176,8 @@ int main()
             if (result == TransferService::Result::Cancelled) ++cancelled;
             changed.notify_all();
         }};
+        PollHost host;
+        host.add([&] { return receiver.poll(); });
         const int invalid = connectLocal(receiver.port());
         if (invalid < 0) outcome = 7;
         else {

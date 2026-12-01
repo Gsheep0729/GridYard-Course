@@ -9,6 +9,7 @@
 */
 
 #include "TransferService.h"
+#include "support/poll_host.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -82,6 +83,12 @@ int main()
             }, [&](auto result, const auto &path) { receiverEvents.add(result, path); }};
         TransferService sender{0, source, {}, [&](auto result, const auto &path) { senderEvents.add(result, path); }};
         TransferService other{0, source, {}, [&](auto result, const auto &path) { otherEvents.add(result, path); }};
+        PollHost receiverHost;
+        receiverHost.add([&] { return receiver.poll(); });
+        PollHost senderHost;
+        senderHost.add([&] { return sender.poll(); });
+        PollHost otherHost;
+        otherHost.add([&] { return other.poll(); });
         receiver.setProgressCallback([&](const auto &, auto processed, auto) {
             std::lock_guard lock{receiverEvents.mutex};
             receiverEvents.progress.push_back(processed);

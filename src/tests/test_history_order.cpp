@@ -76,11 +76,13 @@ int main()
     std::ofstream{root / "new.txt"} << "newer";
     std::ofstream{root / "other.txt"} << "other";
     std::mutex mutex;
+    std::mutex historyMutex;  // 同一 SQLite 连接只在持有此锁时使用
     std::condition_variable changed;
     int terminals = 0;
     int otherHistory = 0;
     bool valid = true;
     int result = 0;
+    std::optional<HistoryRecord> sameRow;
     ThreadedTaskRunner runner;  // 文件任务必须离开状态线程
     {
         TransferHistory history{root / "history.sqlite", {}};
@@ -92,6 +94,10 @@ int main()
             receiver.setBlockingTaskRunner([&runner](std::function<void()> work) { runner(std::move(work)); });
             TransferService sender{0, root, {}, {}};
             sender.setBlockingTaskRunner([&runner](std::function<void()> work) { runner(std::move(work)); });
+            PollHost receiverHost;
+            receiverHost.add([&] { return receiver.poll(); });
+            PollHost senderHost;
+            senderHost.add([&] { return sender.poll(); });
             sender.setTerminalCallback([&](const auto &terminal) {
                 std::lock_guard lock{mutex};
                 ++terminals;
@@ -102,8 +108,11 @@ int main()
             sender.setHistoryCallback([&](const auto &terminal, bool known) {
                 const std::string id{terminal.session.begin(), terminal.session.end()};
                 const auto state = terminal.result == TransferService::Result::Cancelled ? "cancelled" : "saved";
-                if (known) history.write(HistoryRecord{id, "file", terminal.size, "send", "fixture",
-                                                       terminal.completedAt, state, ""});
+                if (known) {
+                    std::lock_guard historyLock{historyMutex};
+                    history.write(HistoryRecord{id, "file", terminal.size, "send", "fixture",
+                                                terminal.completedAt, state, ""});
+                }
                 std::lock_guard lock{mutex};
                 if (!known) valid = false;
                 if (id == "other") ++otherHistory;
@@ -132,7 +141,10 @@ int main()
             const auto query = [&](const std::string &session) {
                 auto promise = std::make_shared<std::promise<std::optional<HistoryRecord>>>();
                 auto future = promise->get_future();
-                history.query(session, [promise](auto row, const auto &) { promise->set_value(std::move(row)); });
+                {
+                    std::lock_guard historyLock{historyMutex};
+                    history.query(session, [promise](auto row, const auto &) { promise->set_value(std::move(row)); });
+                }
                 if (future.wait_for(1500ms) != std::future_status::ready) return std::optional<HistoryRecord>{};
                 return future.get();
             };
@@ -150,21 +162,29 @@ int main()
             // 放行后先等文件任务全部结束，避免服务析构后仍有任务回投
             const bool idle = runner.waitForIdle(5s);
             if (!result && !idle) result = 15;
+            // 大小补写在文件任务放行后仍经服务队列回流，服务未销毁前限时取到
+            const auto rowDeadline = std::chrono::steady_clock::now() + 5s;
+            while (!result && !sameRow && std::chrono::steady_clock::now() < rowDeadline) {
+                std::promise<std::optional<HistoryRecord>> promise;
+                auto future = promise.get_future();
+                {
+                    std::lock_guard historyLock{historyMutex};
+                    history.query("same", [&promise](auto value, const auto &) { promise.set_value(std::move(value)); });
+                }
+                if (future.wait_for(1s) != std::future_status::ready) { result = 11; break; }
+                sameRow = future.get();
+                if (!sameRow) std::this_thread::sleep_for(10ms);
+            }
         }
-        auto promise = std::make_shared<std::promise<std::optional<HistoryRecord>>>();
-        auto future = promise->get_future();
-        history.query("same", [promise](auto row, const auto &) { promise->set_value(std::move(row)); });
-        if (!result && future.wait_for(5s) != std::future_status::ready) result = 11;
-        if (!result) {
-            const auto row = future.get();
-            if (!row || row->state != "cancelled" || row->size != 3) result = 12;
-        }
+        if (!result && (!sameRow || sameRow->state != "cancelled" || sameRow->size != 3)) result = 12;
     }
     {
         bool failed = false;
         bool unknown = false;
         TransferService sender{0, root, {}, {}};
         sender.setBlockingTaskRunner([&runner](std::function<void()> work) { runner(std::move(work)); });
+        PollHost host;
+        host.add([&] { return sender.poll(); });
         sender.setTerminalCallback([&](const auto &terminal) {
             std::lock_guard lock{mutex};
             failed = terminal.result == TransferService::Result::Failed;

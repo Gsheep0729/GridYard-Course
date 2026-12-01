@@ -197,6 +197,7 @@ qt_add_qml_module(test_close_window
     SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
             ../client/core/FileWorker.h ../client/core/FileWorker.cpp
             ../client/core/StorageWorker.h ../client/core/StorageWorker.cpp
+            ../client/core/TransferWorker.h ../client/core/TransferWorker.cpp
     QML_FILES ${close_qml_sources}
     RESOURCES ${close_icon_sources}
 )
@@ -214,8 +215,10 @@ add_executable(test_controller_transfer
     ../client/core/FileWorker.cpp
     ../client/core/StorageWorker.h
     ../client/core/StorageWorker.cpp
+    ../client/core/TransferWorker.h
+    ../client/core/TransferWorker.cpp
 )
-target_include_directories(test_controller_transfer PRIVATE ${CMAKE_SOURCE_DIR}/client)
+target_include_directories(test_controller_transfer PRIVATE ${CMAKE_SOURCE_DIR}/client ${CMAKE_SOURCE_DIR}/client/core)
 target_link_libraries(test_controller_transfer PRIVATE gridyard_core Qt6::Quick Qt6::QuickControls2)
 add_test(NAME test_controller_transfer COMMAND test_controller_transfer)
 set_tests_properties(test_controller_transfer PROPERTIES TIMEOUT 120)
@@ -273,6 +276,7 @@ qt_add_qml_module(test_instance_poll
     SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
             ../client/core/FileWorker.h ../client/core/FileWorker.cpp
             ../client/core/StorageWorker.h ../client/core/StorageWorker.cpp
+            ../client/core/TransferWorker.h ../client/core/TransferWorker.cpp
     QML_FILES ${close_qml_sources}
     RESOURCES ${close_icon_sources}
 )
@@ -280,3 +284,38 @@ target_include_directories(test_instance_poll PRIVATE ${CMAKE_SOURCE_DIR}/client
 target_link_libraries(test_instance_poll PRIVATE gridyard_core Qt6::Quick Qt6::QuickControls2)
 add_test(NAME test_instance_poll COMMAND test_instance_poll)
 set_tests_properties(test_instance_poll PROPERTIES TIMEOUT 180)
+
+# 会话线程被占住时界面关窗准入与发送校验仍在 50 ms 内返回
+qt_add_executable(test_gui_not_blocked test_gui_not_blocked.cpp)
+qt_add_qml_module(test_gui_not_blocked
+    URI cqnu.gridyard.client
+    VERSION 1.0
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/gui_not_blocked_module"
+    SOURCES ../client/core/AppController.h ../client/core/AppController.cpp
+            ../client/core/FileWorker.h ../client/core/FileWorker.cpp
+            ../client/core/StorageWorker.h ../client/core/StorageWorker.cpp
+            ../client/core/TransferWorker.h ../client/core/TransferWorker.cpp
+    QML_FILES ${close_qml_sources}
+    RESOURCES ${close_icon_sources}
+)
+target_include_directories(test_gui_not_blocked PRIVATE ${CMAKE_SOURCE_DIR}/client ${CMAKE_SOURCE_DIR}/client/core)
+target_link_libraries(test_gui_not_blocked PRIVATE gridyard_core Qt6::Quick Qt6::QuickControls2)
+add_test(NAME test_gui_not_blocked COMMAND test_gui_not_blocked)
+set_tests_properties(test_gui_not_blocked PROPERTIES TIMEOUT 60)
+
+# Worker 线程归属、定时器线程与启动握手超时（超时用例复用界面测试的子进程模式）
+add_executable(test_worker_shutdown test_worker_shutdown.cpp)
+target_compile_features(test_worker_shutdown PRIVATE cxx_std_23)
+target_compile_definitions(test_worker_shutdown PRIVATE
+    GRIDYARD_GUI_TEST_PATH="$<TARGET_FILE:test_gui_not_blocked>"
+)
+target_link_libraries(test_worker_shutdown PRIVATE Qt6::Test)
+add_dependencies(test_worker_shutdown test_gui_not_blocked)
+add_test(NAME test_worker_shutdown COMMAND test_worker_shutdown)
+set_tests_properties(test_worker_shutdown PROPERTIES TIMEOUT 60)
+
+# 轮询驱动与无进展时限接线：无连接零处理、入站产生处理量、边界只终结一次
+add_executable(test_transfer_poll_deadline test_transfer_poll_deadline.cpp)
+target_link_libraries(test_transfer_poll_deadline PRIVATE gridyard_core)
+add_test(NAME test_transfer_poll_deadline COMMAND test_transfer_poll_deadline)
+set_tests_properties(test_transfer_poll_deadline PROPERTIES TIMEOUT 30)

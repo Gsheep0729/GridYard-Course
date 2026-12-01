@@ -36,7 +36,7 @@ class InstanceConfig;
 class InstanceRegistry;
 class FileWorker;
 class StorageWorker;
-class TransferService;
+class TransferWorker;
 
 class AppController : public QObject {
 private:
@@ -250,7 +250,7 @@ public:
     Q_INVOKABLE QString sendFile(const QString &address, int port, const QUrl &file);
     // 接受或拒绝当前接收请求
     Q_INVOKABLE void decideOffer(bool accept);
-    // 取消当前任务，结果由业务线程通知
+    // 取消当前任务，结果由会话线程通知
     Q_INVOKABLE void cancelTransfer();
     // 返回最近一次历史存储故障提示
     QString historyWarning() const;
@@ -288,13 +288,19 @@ signals:
     void historyWarningChanged();
     void historyQueryResult(const QString &message);
     void peerConnectionResult(const QString &message);
+    // 发送准入结果（校验错误仍同步返回，准入结果由此通知）
+    void sendAdmissionResult(bool accepted, const QString &message);
+    // 接收决定是否生效
+    void offerDecisionApplied(bool applied);
+    // 当前接收请求代次变化，0 表示没有待确认请求
+    void currentOfferGenerationChanged(quint64 generation);
     void developerLaunchResult(const QString &message);
 
 private:
     friend class ControllerTransferProbe;
-    // 从业务线程排队通知字节进度
+    // 从会话线程排队通知字节进度
     void postTransferProgress(const QString &session, quint64 processed, quint64 total);
-    // 从业务线程排队通知传输终态
+    // 从会话线程排队通知传输终态
     void postTransferTerminal(const QString &session, const QString &path, quint64 processed,
                               quint64 total, bool saved, bool rejected, bool disconnected = false,
                               bool cancelled = false, bool timedOut = false);
@@ -317,6 +323,21 @@ private:
     void startStorage();
     // 创建文件 Worker 与所属线程，承载阻塞文件任务
     void startFileWorker();
+    // 创建会话 Worker、完成启动握手并连接准入与任务信号
+    void startTransfer();
+    // 新的接收请求到达界面线程
+    void onTransferOffer(quint64 generation, const QString &name, const QString &sender,
+                         const QString &session, quint64 size);
+    // 会话 Worker 的字节进度到达界面线程
+    void onTransferProgress(const QString &session, quint64 processed, quint64 total);
+    // 会话 Worker 的任务终态到达界面线程
+    void onTransferTerminal(const QString &session, const QString &path, quint64 processed,
+                            quint64 total, bool saved, bool rejected, bool disconnected,
+                            bool cancelled, bool timedOut);
+    // 发送准入结果回到界面线程
+    void applySendAdmission(bool accepted, const QString &message);
+    // 接收决定是否生效回到界面线程
+    void applyOfferDecision(bool applied);
     // 两秒一轮：清过期、同步本机实例、按需拉起、消费打开请求
     void pollInstances();
     // 把注册表里存活的其他实例同步为本机测试条目
@@ -345,7 +366,12 @@ private:
     std::unique_ptr<QThread> _fileThread{nullptr};  // 文件 Worker 的事件循环线程
     FileWorker *_fileWorker{nullptr};  // 阻塞文件任务 Worker，由 finished→deleteLater 回收
     QString _historyWarning;  // 最近存储故障
-    std::unique_ptr<TransferService> _transfer{nullptr};  // 单文件会话及网络线程
+    std::unique_ptr<QThread> _transferThread{nullptr};  // 会话与网络 Worker 的事件循环线程
+    TransferWorker *_transferWorker{nullptr};  // 单文件会话与网络 Worker，由 finished→deleteLater 回收
+    quint16 _boundPort{0};  // 启动握手得到的实际监听端口
+    QString _networkError;  // 启动握手或监听失败说明
+    quint64 _currentOfferGeneration{0};  // 界面缓存的有效接收请求代次
+    bool _closing{false};  // 已请求关闭新任务准入
     QString _settingsDraftPath;  // 设置页未保存的接收路径
     bool _settingsDraftDeveloper{false};  // 设置页未保存的开发者开关
     TransferProgress _progress;  // 当前会话的字节与终态

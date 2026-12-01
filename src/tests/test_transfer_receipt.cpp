@@ -9,6 +9,7 @@
 */
 
 #include "TransferService.h"
+#include "support/poll_host.h"
 #include "codec/frame_codec_core.h"
 
 #include <arpa/inet.h>
@@ -105,6 +106,10 @@ int main()
             results.push_back(result);
             changed.notify_all();
         }};
+        PollHost receiverHost;
+        receiverHost.add([&] { return receiver.poll(); });
+        PollHost senderHost;
+        senderHost.add([&] { return sender.poll(); });
         auto wait = [&](std::size_t count) {
             std::unique_lock lock{mutex};
             return changed.wait_for(lock, std::chrono::seconds(20), [&] { return results.size() >= count; });

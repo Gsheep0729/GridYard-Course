@@ -10,6 +10,7 @@
 
 #include "TcpListener.h"
 #include "storage/InstanceConfig.h"
+#include "support/poll_host.h"
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -106,9 +107,13 @@ int main()
     std::promise<std::string> connected;
     auto connectionResult = connected.get_future();
     {
-        TcpListener listener{port};
+        TcpListener listener;
+        CHECK(listener.listen(port));
         CHECK(listener.error().empty());
-        TcpListener occupied{port};
+        PollHost host;
+        host.add([&] { return listener.pollOnce(); });
+        TcpListener occupied;
+        CHECK(!occupied.listen(port));
         CHECK(!occupied.error().empty());
         connection = socket(AF_INET, SOCK_STREAM, 0);
         CHECK(connection >= 0);
@@ -119,7 +124,8 @@ int main()
     }
     close(connection);
     {
-        TcpListener listener{port};
+        TcpListener listener;
+        CHECK(listener.listen(port));
         CHECK(listener.error().empty());
     }
     std::filesystem::remove_all(root);

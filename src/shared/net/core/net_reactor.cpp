@@ -131,45 +131,11 @@ NetReactor::NetReactor()
 #endif
 }
 
-// 析构函数：确保线程退出并丢弃引擎（未执行的投递任务随上下文销毁）
+// 析构函数：停止引擎并清理监听与任务表（不得与在途 run/poll 并发）
 NetReactor::~NetReactor()
 {
-    stop();
-}
-
-// 启动自有 Reactor 线程
-void NetReactor::start()
-{
-    if (_running.load() || _ownThread) {
-        return;
-    }
-    if (_ioContext->stopped()) {
-        _ioContext->restart();
-    }
-    auto guard = std::make_shared<decltype(boost::asio::make_work_guard(*_ioContext))>(
-        boost::asio::make_work_guard(*_ioContext));
-    _releaseWork = [guard] { guard->reset(); };
-    _ownThread = true;
-    _running.store(true);
-    _thread = std::thread([this] { runEngine(); });
-}
-
-// 停止并回收线程，清理监听与任务表
-void NetReactor::stop()
-{
-    if (_ownThread && _thread.joinable()) {
-        dispatchSync([this] { clearAll(); });
-        _releaseWork();
-        _thread.join();
-        _releaseWork = {};
-    } else if (_running.load()) {
-        _ioContext->stop();
-    } else {
-        clearAll();
-    }
-    _running.store(false);
-    _ownThread = false;
-    _owner.store(std::thread::id{});
+    requestStop();
+    clearAll();
 }
 
 // 在当前线程运行主循环，阻塞直到 requestStop
@@ -184,7 +150,7 @@ void NetReactor::run()
     claimOwner();
     const auto guard = boost::asio::make_work_guard(*_ioContext);
     _ioContext->run();
-    _owner.store(std::thread::id{});
+    _owner.store(ThreadId{});
     _running.store(false);
 }
 
@@ -203,7 +169,7 @@ void NetReactor::requestStop()
 {
     _ioContext->stop();
     _running.store(false);
-    _owner.store(std::thread::id{});
+    _owner.store(ThreadId{});
 }
 
 // 重新启用已停止的引擎并登记当前线程
@@ -312,8 +278,8 @@ void NetReactor::dispatchSync(std::function<void()> task)
 // 当前调用是否发生在归属线程
 bool NetReactor::onReactorThread() const
 {
-    const std::thread::id owner = _owner.load();
-    return owner != std::thread::id{} && owner == std::this_thread::get_id();
+    const ThreadId owner = _owner.load();
+    return owner != ThreadId{} && owner == std::this_thread::get_id();
 }
 
 // 唤醒 Reactor 线程（asio 投递通道自带跨线程唤醒，保留入口兼容既有调用方）
@@ -325,14 +291,6 @@ void NetReactor::wakeup()
 boost::asio::io_context &NetReactor::engineContext()
 {
     return *_ioContext;
-}
-
-// 引擎线程入口：常驻工作守卫保持泵运转直到 stop
-void NetReactor::runEngine()
-{
-    claimOwner();
-    _ioContext->run();
-    _owner.store(std::thread::id{});
 }
 
 // 登记当前线程为引擎归属线程并标记运行
@@ -700,18 +658,6 @@ void NetReactor::clearAll()
             state->done->set_value();
         }
     }
-}
-
-// 客户端进程共享的默认 Reactor 单例
-NetReactor &sharedReactor()
-{
-    static NetReactor reactor;
-    static bool started = false;
-    if (!started) {
-        started = true;
-        reactor.start();
-    }
-    return reactor;
 }
 
 }  // namespace gy::net

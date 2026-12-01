@@ -9,6 +9,7 @@
 */
 
 #include "TcpListener.h"
+#include "support/poll_host.h"
 
 #include <arpa/inet.h>
 #include <chrono>
@@ -35,7 +36,10 @@ int main()
     TcpListener::PeerId peer = 0;
     int outcome = 0;
     {
-        TcpListener sender{0};
+        TcpListener sender;
+        if (!sender.listen(0)) return 8;
+        PollHost host;
+        host.add([&] { return sender.pollOnce(); });
         sender.setCallbacks([&](auto id, const auto &, bool) {
             std::lock_guard lock{mutex};
             peer = id;

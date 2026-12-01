@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
+#include <QSemaphore>
 #include <QSet>
 #include <QSysInfo>
 #include <QTemporaryFile>
@@ -30,6 +31,8 @@
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -39,7 +42,7 @@
 #include "FileWorker.h"
 #include "ReceiveDesk.h"
 #include "StorageWorker.h"
-#include "TransferService.h"
+#include "TransferWorker.h"
 #include "storage/InstanceConfig.h"
 #include "storage/InstanceRegistry.h"
 #include "storage/InstanceStore.h"
@@ -51,6 +54,15 @@ namespace {
 
 AppController *controllerInstance = nullptr;
 bool restartRequested = false;  // 关闭开发者模式后要求进程重启
+
+// 限时等待线程退出，超时写 stderr 并按停机例外直接结束进程
+void waitThreadBounded(QThread *thread, const char *message)
+{
+    if (!thread) return;
+    if (thread->wait(2000)) return;
+    std::fprintf(stderr, "%s\n", message);
+    std::_Exit(0);
+}
 
 // 判断点分十进制 IPv4 是否合法，不借助网络类
 bool isIpv4Address(const QString &address)
@@ -81,6 +93,7 @@ AppController::AppController(QObject *parent)
 {
     startStorage();
     startFileWorker();
+    startTransfer();
     _localDeviceName = QSysInfo::machineHostName();
     if (_localDeviceName.isEmpty()) _localDeviceName = QStringLiteral("GridYard");
     _developerEnabled = _config->developerEnabled();
@@ -89,69 +102,6 @@ AppController::AppController(QObject *parent)
     _settingsDraftDeveloper = _developerEnabled;
     std::error_code ec;
     std::filesystem::create_directories(_config->receivePath(), ec);
-    _transfer = std::make_unique<TransferService>(static_cast<std::uint16_t>(35100 + _instance * 10),
-        _config->receivePath(),
-        [this](const TransferService::Offer &offer) {
-            const auto name = QString::fromStdU16String(offer.name);
-            const auto sender = QString::fromStdU16String(offer.sender);
-            const auto size = QString::number(static_cast<qulonglong>(offer.size));
-            const auto session = QString::fromStdU16String(offer.session);
-            const auto generation = offer.generation;
-            QMetaObject::invokeMethod(this, [this, name, sender, size, session, generation] {
-                if (!_transfer->currentOffer(generation)) return;
-                _progress.begin(session, size.toULongLong());
-                _transferName = name;
-                _transferSession = session;
-                _transferPeer = sender;
-                _receivePeerName = sender;
-                _offerSize = size;
-                _transferDirection = tr("接收");
-                _transferState = tr("等待确认");
-                _transferPath.clear();
-                _transferBusy = true;
-                _offerPending = true;
-                // 来件无法核实对应设备条目，统一归入以文件会话标识命名的临时会话
-                _taskOwnerKey = receiveKey(session);
-                emit transferChanged();
-                if (!_selectedKey.isEmpty() && !selectionIsDevice()) emit selectionChanged();
-            }, Qt::QueuedConnection);
-        },
-        TransferService::ResultCallback{}, _config->logPath());
-    // 文件任务交给独立 Worker，网络与状态线程不再执行磁盘阻塞操作
-    _transfer->setBlockingTaskRunner([worker = _fileWorker](std::function<void()> work) {
-        worker->execute(std::move(work));
-    });
-    _transfer->setProgressCallback([this](const std::u16string &id, std::uint64_t processed, std::uint64_t total) {
-        postTransferProgress(QString::fromStdU16String(id), processed, total);
-    });
-    _transfer->setHistoryCallback([this](const TransferService::Terminal &terminal, bool) {
-        HistoryRecord record;
-        record.session = QString::fromStdU16String(terminal.session).toStdString();
-        record.name = terminal.outgoing ? terminal.source.filename().string()
-                                        : QString::fromStdU16String(terminal.name).toStdString();
-        record.peer = QString::fromStdU16String(terminal.peer).toStdString();
-        record.size = terminal.size;
-        record.direction = terminal.outgoing ? "send" : "receive";
-        record.time = terminal.completedAt;
-        record.state = terminal.result == TransferService::Result::Saved ? "saved"
-            : terminal.result == TransferService::Result::Rejected ? "rejected"
-            : terminal.result == TransferService::Result::Disconnected ? "disconnected"
-            : terminal.result == TransferService::Result::Cancelled ? "cancelled" : "failed";
-        if (terminal.result == TransferService::Result::Failed) record.reason = "传输失败";
-        else if (terminal.result == TransferService::Result::Disconnected) record.reason = "连接中断";
-        else if (terminal.result == TransferService::Result::TimedOut) record.reason = "传输超时";
-        _storageWorker->write(std::move(record));
-    });
-    _transfer->setTerminalCallback([this](const TransferService::Terminal &terminal) {
-        postTransferTerminal(QString::fromStdU16String(terminal.session),
-                             QString::fromStdString(terminal.savedPath.string()),
-                             terminal.processed, terminal.size,
-                             terminal.result == TransferService::Result::Saved,
-                             terminal.result == TransferService::Result::Rejected,
-                             terminal.result == TransferService::Result::Disconnected,
-                             terminal.result == TransferService::Result::Cancelled,
-                             terminal.result == TransferService::Result::TimedOut);
-    });
     _receiveDesk->refresh();
     ec.clear();
     std::filesystem::create_directories(_config->logPath().parent_path(), ec);
@@ -168,8 +118,8 @@ AppController::AppController(QObject *parent)
 void AppController::startStorage()
 {
     _storageThread = std::make_unique<QThread>();
-    _storageWorker = new StorageWorker{_config->databasePath()};
-    _storageWorker->moveToThread(_storageThread.get());
+    _storageWorker = new StorageWorker{_config->databasePath(), _config->logPath()};
+    _storageWorker->attachToThread(_storageThread.get());
     // 删除连接先于线程启动建立，线程收尾时在 Worker 线程完成析构
     connect(_storageThread.get(), &QThread::finished, _storageWorker, &QObject::deleteLater);
     connect(_storageWorker, &StorageWorker::historyWarning, this, [this](const QString &detail) {
@@ -188,13 +138,66 @@ void AppController::startFileWorker()
 {
     _fileThread = std::make_unique<QThread>();
     _fileWorker = new FileWorker;
-    _fileWorker->moveToThread(_fileThread.get());
+    _fileWorker->attachToThread(_fileThread.get());
     // 删除连接先于线程启动建立，线程收尾时在 Worker 线程完成析构
     connect(_fileThread.get(), &QThread::finished, _fileWorker, &QObject::deleteLater);
     _fileThread->start();
 }
 
-// 将业务线程的字节通知排队到界面线程
+// 创建会话 Worker、完成启动握手并连接准入与任务信号
+void AppController::startTransfer()
+{
+    _transferThread = std::make_unique<QThread>();
+    _transferWorker = new TransferWorker{_fileWorker, _storageWorker};
+    _transferWorker->attachToThread(_transferThread.get());
+    // 删除连接先于线程启动建立，线程收尾时在 Worker 线程完成析构
+    connect(_transferThread.get(), &QThread::finished, _transferWorker, &QObject::deleteLater);
+    connect(_transferWorker, &TransferWorker::offerReceived, this, &AppController::onTransferOffer,
+            Qt::QueuedConnection);
+    connect(_transferWorker, &TransferWorker::progress, this, &AppController::onTransferProgress,
+            Qt::QueuedConnection);
+    connect(_transferWorker, &TransferWorker::terminal, this, &AppController::onTransferTerminal,
+            Qt::QueuedConnection);
+    connect(_transferWorker, &TransferWorker::currentOfferGenerationChanged, this,
+            [this](quint64 generation) {
+                _currentOfferGeneration = generation;
+                emit currentOfferGenerationChanged(generation);
+            });
+    connect(_transferWorker, &TransferWorker::sendAdmissionResult, this, &AppController::applySendAdmission,
+            Qt::QueuedConnection);
+    connect(_transferWorker, &TransferWorker::offerDecisionApplied, this, &AppController::applyOfferDecision,
+            Qt::QueuedConnection);
+    connect(_transferWorker, &TransferWorker::peerConnectionResult, this, &AppController::peerConnectionResult,
+            Qt::QueuedConnection);
+    _transferThread->start();
+    // 启动握手：结果按值捕获，超时不读启动结构并按端口 0 继续
+    auto startup = std::make_shared<TransferWorkerStartup>();
+    auto ready = std::make_shared<QSemaphore>();
+    const auto port = static_cast<std::uint16_t>(35100 + _instance * 10);
+    const auto directory = _config->receivePath();
+    const auto logPath = _config->logPath();
+    QMetaObject::invokeMethod(_transferWorker,
+                              [worker = _transferWorker, port, directory, logPath, startup, ready] {
+                                  *startup = worker->initialize(port, directory, logPath);
+                                  ready->release();
+                              },
+                              Qt::QueuedConnection);
+    // 启动握手预算可由测试覆盖，默认 2 s；超时不读取启动结构
+    int startupTimeoutMs = 2000;
+    bool timeoutConfigured = false;
+    const int configuredTimeout = qEnvironmentVariableIntValue("GRIDYARD_STARTUP_TIMEOUT_MS", &timeoutConfigured);
+    if (timeoutConfigured && configuredTimeout > 0) startupTimeoutMs = configuredTimeout;
+    if (!ready->tryAcquire(1, startupTimeoutMs)) {
+        _networkError = tr("网络初始化超时");
+        _boundPort = 0;
+        std::fprintf(stderr, "网络初始化超时\n");
+    } else {
+        _networkError = startup->error;
+        _boundPort = startup->port;
+    }
+}
+
+// 将会话线程的字节通知排队到界面线程
 void AppController::postTransferProgress(const QString &session, quint64 processed, quint64 total)
 {
     QMetaObject::invokeMethod(this, [this, session, processed, total] {
@@ -228,20 +231,93 @@ void AppController::postTransferTerminal(const QString &session, const QString &
     }, Qt::QueuedConnection);
 }
 
+// 新的接收请求到达，仅在代次仍有效时展示确认
+void AppController::onTransferOffer(quint64 generation, const QString &name, const QString &sender,
+                                    const QString &session, quint64 size)
+{
+    if (generation == 0 || generation != _currentOfferGeneration) return;
+    _progress.begin(session, size);
+    _transferName = name;
+    _transferSession = session;
+    _transferPeer = sender;
+    _receivePeerName = sender;
+    _offerSize = QString::number(size);
+    _transferDirection = tr("接收");
+    _transferState = tr("等待确认");
+    _transferPath.clear();
+    _transferBusy = true;
+    _offerPending = true;
+    // 来件无法核实对应设备条目，统一归入以文件会话标识命名的临时会话
+    _taskOwnerKey = receiveKey(session);
+    emit transferChanged();
+    if (!_selectedKey.isEmpty() && !selectionIsDevice()) emit selectionChanged();
+}
+
+// 会话 Worker 的字节进度转给界面
+void AppController::onTransferProgress(const QString &session, quint64 processed, quint64 total)
+{
+    postTransferProgress(session, processed, total);
+}
+
+// 会话 Worker 的任务终态转给界面
+void AppController::onTransferTerminal(const QString &session, const QString &path, quint64 processed,
+                                       quint64 total, bool saved, bool rejected, bool disconnected,
+                                       bool cancelled, bool timedOut)
+{
+    postTransferTerminal(session, path, processed, total, saved, rejected, disconnected, cancelled, timedOut);
+}
+
+// 发送准入失败时回退乐观状态并给出提示
+void AppController::applySendAdmission(bool accepted, const QString &message)
+{
+    if (!accepted) {
+        _sendError = message;
+        _transferBusy = false;
+        _transferState = tr("传输失败");
+        emit transferChanged();
+    }
+    emit sendAdmissionResult(accepted, message);
+}
+
+// 接收决定未生效时恢复等待确认，终态信号会再覆盖
+void AppController::applyOfferDecision(bool applied)
+{
+    if (!applied && _transferBusy && !_offerPending) {
+        _offerPending = true;
+        _transferState = tr("等待确认");
+        emit transferChanged();
+    }
+    emit offerDecisionApplied(applied);
+}
+
 // 先停文件任务与网络，再限时停掉存储线程，最后销毁界面与其他对象
 AppController::~AppController()
 {
-    // 先撤掉执行器并停掉文件线程，避免在途任务在服务析构后触碰会话状态
-    if (_transfer) _transfer->setBlockingTaskRunner({});
-    if (_fileThread) {
-        _fileThread->quit();
-        _fileThread->wait();
+    // S0：界面侧关准入，后续到达的请求由会话线程拒绝
+    _closing = true;
+    if (_transferWorker) _transferWorker->requestCloseAdmission();
+    // S1：会话线程内关准入、清会话、关网络并停泵，界面有界等待
+    if (_transferWorker) {
+        auto done = std::make_shared<QSemaphore>();
+        QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, done] {
+            worker->stopNetwork();
+            done->release();
+        }, Qt::QueuedConnection);
+        if (!done->tryAcquire(1, 2000)) {
+            std::fprintf(stderr, "网络停止超时，未完成记录可能缺失。\n");
+            std::_Exit(0);
+        }
     }
+    // S2/S3：两个线程先各发退出请求，再依次限时等待
+    if (_fileThread) _fileThread->quit();
+    if (_transferThread) _transferThread->quit();
+    waitThreadBounded(_fileThread.get(), "文件任务排空超时，未完成记录可能缺失。");
+    waitThreadBounded(_transferThread.get(), "会话线程停止超时，未完成记录可能缺失。");
     _fileWorker = nullptr;
-    _transfer.reset();
+    _transferWorker = nullptr;
+    // S4：存储线程在槽内关闭连接后再退出，已排队的历史写入先于关闭执行
     {
-        ShutdownDeadline deadline;
-        // 槽内关闭再退出：已排队的历史写入先于关闭执行
+        ShutdownDeadline deadline{std::chrono::milliseconds{2000}};
         QMetaObject::invokeMethod(_storageWorker, [worker = _storageWorker] { worker->closeAndQuit(); },
                                   Qt::QueuedConnection);
         _storageThread->wait();
@@ -589,23 +665,20 @@ int AppController::instanceNumber() const { return _instance; }
 // 监听端口按实例号偏移，与其他入口取自同一算式
 int AppController::listenPort() const { return 35100 + _instance * 10; }
 
-// 注册表只登记真实绑定端口，监听失败时给 0 而不是编号算式结果
+// 注册表只登记启动握手得到的真实端口，超时或失败时为 0
 std::uint16_t AppController::boundPort() const
 {
-    if (!_transfer || !_transfer->error().empty()) return 0;
-    return _transfer->port();
+    return _boundPort;
 }
 
-// 监听错误直接呈现给用户
+// 启动握手错误直接呈现给用户
 QString AppController::networkStatus() const
 {
-    if (!_transfer) return tr("正在初始化网络");
-    if (!_transfer->error().empty()) {
-        return tr("端口 %1 监听失败：%2")
-            .arg(listenPort())
-            .arg(QString::fromStdString(_transfer->error()));
+    if (!_networkError.isEmpty()) {
+        return tr("端口 %1 监听失败：%2").arg(listenPort()).arg(_networkError);
     }
-    return tr("正在监听 TCP 端口 %1").arg(boundPort());
+    if (_boundPort == 0) return tr("正在初始化网络");
+    return tr("正在监听 TCP 端口 %1").arg(_boundPort);
 }
 
 // 开关只代表最近一次成功保存的值
@@ -692,7 +765,9 @@ QString AppController::saveSettings(bool enabled, const QString &path)
     _receiveDirectory = std::make_unique<ReceiveDirectory>(_config->receivePath());
     _receiveDesk = std::make_unique<ReceiveDesk>(*_receiveDirectory);
     _receiveDesk->refresh();
-    _transfer->setDirectory(_config->receivePath());
+    const auto directory = _config->receivePath();
+    QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, directory] { worker->setDirectory(directory); },
+                              Qt::QueuedConnection);
     _developerEnabled = enabled;
     // 落盘后草稿回到已保存值，未保存标记随之归零
     _settingsDraftPath = receiveRootPath();
@@ -726,7 +801,7 @@ bool AppController::fixtureLaunchAllowed() const
 {
     if (_instance != 0 || _fixture) return false;  // 只有普通实例拉起，测试实例自身不再拉起
     if (!_developerEnabled) return false;  // 关闭开关后不再拉起
-    if (!_transfer || !_transfer->error().empty()) return false;  // 监听失败时拉起的对端也连不上
+    if (!_networkError.isEmpty() || _boundPort == 0) return false;  // 监听失败时拉起的对端也连不上
     if (_launchPending) return false;  // 一次拉起在途时不派生第二个
     if (_fixtureFailures >= 2) return false;  // 拉起失败后同一运行内最多再试一次
     if (!_registry || !_registry->available()) return false;
@@ -1039,7 +1114,9 @@ QString AppController::clearCache(bool includeStopped)
     _receiveDesk->refresh();
     // 删除完成后由同一 Worker 重开，新库只含表结构
     _storageWorker->reopen();
-    _transfer->setDirectory(_config->receivePath());
+    const auto directory = _config->receivePath();
+    QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, directory] { worker->setDirectory(directory); },
+                              Qt::QueuedConnection);
     std::filesystem::create_directories(_config->receivePath(), error);
     error.clear();
     std::filesystem::create_directories(_config->logPath().parent_path(), error);
@@ -1116,13 +1193,12 @@ void AppController::connectToPeer(const QString &address, int port)
         emit peerConnectionResult(tr("端口无效。"));
         return;
     }
-    _transfer->connectToHost(address.toStdString(), static_cast<std::uint16_t>(port),
-        [this](const std::string &error) {
-            const auto message = error.empty() ? tr("连接成功。")
-                                               : tr("连接失败：%1").arg(QString::fromStdString(error));
-            QMetaObject::invokeMethod(this, [this, message] { emit peerConnectionResult(message); },
-                                      Qt::QueuedConnection);
-        });
+    QMetaObject::invokeMethod(_transferWorker,
+                              [worker = _transferWorker, address = address.toStdString(),
+                               port = static_cast<std::uint16_t>(port)] {
+                                  worker->connectToHost(address, port);
+                              },
+                              Qt::QueuedConnection);
 }
 
 // 返回最近任务的文件名
@@ -1172,10 +1248,22 @@ QString AppController::transferTaskType() const
 }
 // 返回任务占用状态
 bool AppController::transferBusy() const { return _transferBusy; }
-// 空闲时同时关闭准入，避免新任务与关窗交错
-bool AppController::beginCloseIfIdle() { return _transfer->beginCloseIfIdle(); }
+// 空闲时按界面缓存关闭准入，避免新任务与关窗交错
+bool AppController::beginCloseIfIdle()
+{
+    if (_closing) return true;
+    if (_transferBusy || _offerPending) return false;
+    _closing = true;
+    if (_transferWorker) _transferWorker->requestCloseAdmission();
+    return true;
+}
+
 // 确认退出后禁止新任务
-void AppController::beginClose() { _transfer->beginClose(); }
+void AppController::beginClose()
+{
+    _closing = true;
+    if (_transferWorker) _transferWorker->requestCloseAdmission();
+}
 // 返回接收确认状态
 bool AppController::offerPending() const { return _offerPending; }
 
@@ -1195,9 +1283,15 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
     auto sender = QSysInfo::machineHostName();
     if (sender.isEmpty()) sender = QStringLiteral("GridYard");
     const auto device = QStringLiteral("instance-%1").arg(_instance);
-    if (!_transfer->send(address.trimmed().toStdString(), static_cast<std::uint16_t>(port),
-                         std::filesystem::path{path.toStdString()}, session,
-                         device.toStdU16String(), sender.toStdU16String())) return fail(tr("无法开始发送，请检查当前任务和网络状态。"));
+    // 准入在会话 Worker 内完成，结果经 sendAdmissionResult 回到界面
+    QMetaObject::invokeMethod(_transferWorker,
+                              [worker = _transferWorker, address = address.trimmed().toStdString(),
+                               port = static_cast<std::uint16_t>(port), path = std::filesystem::path{path.toStdString()},
+                               session, device = device.toStdU16String(), sender = sender.toStdU16String()]() mutable {
+                                  worker->send(std::move(address), port, std::move(path), std::move(session),
+                                               std::move(device), std::move(sender));
+                              },
+                              Qt::QueuedConnection);
     _sendError.clear();
     _progress.begin(QString::fromStdU16String(session), 0);
     _transferName = QFileInfo{path}.fileName();
@@ -1216,26 +1310,29 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
     return {};
 }
 
-// 接受或拒绝请求，终态由后台通知给出
+// 接受或拒绝请求，决定结果经信号回到界面
 void AppController::decideOffer(bool accept)
 {
     if (!_offerPending) return;
-    if (_transfer->decide(accept)) {
-        _offerPending = false;
-        if (accept) {
-            _transferState = tr("正在接收");
-            // 来件无法核实设备条目，接受后直接展示这条临时接收会话
-            _selectedKey = _taskOwnerKey;
-            refreshSelection();
-        }
-        emit transferChanged();
+    _offerPending = false;
+    if (accept) {
+        _transferState = tr("正在接收");
+        // 来件无法核实设备条目，接受后直接展示这条临时接收会话
+        _selectedKey = _taskOwnerKey;
+        refreshSelection();
     }
+    emit transferChanged();
+    QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, accept] { worker->decide(accept); },
+                              Qt::QueuedConnection);
 }
 
-// 将取消意图投递到当前会话所属线程
+// 将取消意图投递到会话 Worker
 void AppController::cancelTransfer()
 {
-    if (_transferBusy) _transfer->cancel(_transferSession.toStdU16String());
+    if (!_transferBusy) return;
+    const auto session = _transferSession.toStdU16String();
+    QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, session] { worker->cancel(session); },
+                              Qt::QueuedConnection);
 }
 
 // 返回最近一次历史故障提示

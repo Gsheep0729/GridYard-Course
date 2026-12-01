@@ -14,6 +14,8 @@
 #include <QObject>
 #include <QString>
 
+class QThread;
+
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -25,11 +27,13 @@ private:
     Q_OBJECT
 
 public:
-    // 记录数据库路径，连接等初始化槽在所属线程执行时才打开
-    explicit StorageWorker(std::filesystem::path path);
+    // 记录数据库与日志路径，连接等初始化槽在所属线程执行时才打开
+    StorageWorker(std::filesystem::path path, std::filesystem::path logPath);
     // 析构在所属线程由 finished→deleteLater 触发，连接随之关闭
     virtual ~StorageWorker() override;
 
+    // 装配线程：把 Worker 交给事件循环线程
+    void attachToThread(QThread *thread);
     // 在所属线程打开数据库并建表，失败经 historyWarning 通知
     void initialize();
     // 排队写入一笔终态
@@ -38,6 +42,8 @@ public:
     void query(const std::string &session, TransferHistory::QueryCallback callback);
     // 排队查询并发出结果文字，供控制器转发到界面
     void queryText(const std::string &session);
+    // 排队追加一行连接日志，空路径时丢弃
+    void appendLog(std::string message);
     // 关闭连接并请求所属线程退出，排队调用保证历史写入先完成
     void closeAndQuit();
     // 关闭后按原路径重开，清空缓存的删除窗口内不持有连接
@@ -60,5 +66,6 @@ private:
     void queryInline(const std::string &session, TransferHistory::QueryCallback callback);
 
     std::filesystem::path _path;  // 实例数据库路径
+    std::filesystem::path _logPath;  // 实例日志路径
     std::unique_ptr<TransferHistory> _history;  // 仅所属线程访问的连接
 };

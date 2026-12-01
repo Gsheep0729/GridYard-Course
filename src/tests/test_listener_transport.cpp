@@ -9,6 +9,7 @@
 */
 
 #include "TcpListener.h"
+#include "support/poll_host.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -27,9 +28,12 @@ int main()
     bool closed = false;
     std::vector<std::uint8_t> incoming;
     {
-        TcpListener receiver{0};
-        TcpListener sender{0};
-        if (!receiver.error().empty() || !sender.error().empty()) return 1;
+        TcpListener receiver;
+        TcpListener sender;
+        if (!receiver.listen(0) || !sender.listen(0)) return 1;
+        PollHost host;
+        host.add([&] { return receiver.pollOnce(); });
+        host.add([&] { return sender.pollOnce(); });
         receiver.setCallbacks({}, [&](auto id, auto bytes) {
             incoming.insert(incoming.end(), bytes.begin(), bytes.end());
             if (incoming.size() >= 3) {

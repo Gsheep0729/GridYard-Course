@@ -9,6 +9,7 @@
 */
 
 #include "TransferService.h"
+#include "support/poll_host.h"
 #include "storage/TransferHistory.h"
 
 #include <atomic>
@@ -70,8 +71,6 @@ int main()
         TransferHistory receiverHistory{root / "receiver.sqlite", {}};
         std::mutex gateMutex;
         std::condition_variable gateChanged;
-        int arrived = 0;
-        bool release = false;
         TransferService *senderPtr = nullptr;
         TransferService *receiverPtr = nullptr;
         TransferService receiver{0, target, [&](const auto &) {
@@ -92,6 +91,10 @@ int main()
         }};
         senderPtr = &sender;
         receiverPtr = &receiver;
+        PollHost senderHost;
+        senderHost.add([&] { return sender.poll(); });
+        PollHost receiverHost;
+        receiverHost.add([&] { return receiver.poll(); });
         const auto record = [](TransferHistory &history, const TransferService::Terminal &terminal) {
             const std::string id{terminal.session.begin(), terminal.session.end()};
             const auto state = terminal.result == TransferService::Result::Cancelled ? "cancelled"
@@ -161,27 +164,34 @@ int main()
         }
         if (outcome == 0) {
             receiver.setReceiptSender({});
-            const auto barrier = [&](const auto &, auto processed, auto) {
+            // 单线程归属下回调内阻塞会同时挡住网络泵，改为记录两端进展后再取消
+            bool senderProgress = false;
+            bool receiverProgress = false;
+            sender.setProgressCallback([&](const auto &, auto processed, auto) {
                 if (processed == 0) return;
-                std::unique_lock lock{gateMutex};
-                ++arrived;
+                std::lock_guard lock{gateMutex};
+                senderProgress = true;
                 gateChanged.notify_all();
-                gateChanged.wait_for(lock, std::chrono::seconds(30), [&] { return release; });
-            };
-            sender.setProgressCallback(barrier);
-            receiver.setProgressCallback(barrier);
+            });
+            receiver.setProgressCallback([&](const auto &, auto processed, auto) {
+                if (processed == 0) return;
+                std::lock_guard lock{gateMutex};
+                receiverProgress = true;
+                gateChanged.notify_all();
+            });
             if (!send(u"simultaneous", "large.bin") || !receiverEvents.waitOffer(6) || !receiver.decide(true)) {
                 outcome = 11;
             } else {
                 std::unique_lock lock{gateMutex};
-                if (!gateChanged.wait_for(lock, std::chrono::seconds(30), [&] { return arrived == 2; })) outcome = 12;
+                if (!gateChanged.wait_for(lock, std::chrono::seconds(30),
+                                          [&] { return senderProgress && receiverProgress; })) {
+                    outcome = 12;
+                }
+                lock.unlock();
                 if (outcome == 0) {
                     sender.cancel(u"simultaneous");
                     receiver.cancel(u"simultaneous");
                 }
-                release = true;
-                gateChanged.notify_all();
-                lock.unlock();
                 if (outcome == 0 && !both(6, TransferService::Result::Cancelled)) outcome = 13;
             }
         }

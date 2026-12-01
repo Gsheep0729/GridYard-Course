@@ -15,6 +15,7 @@
 #include "storage/TransferHistory.h"
 #include "StorageWorker.h"
 #include "TransferService.h"
+#include "support/poll_host.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -259,6 +260,8 @@ int runDefaultMode(QGuiApplication &application)
         },
         TransferService::ResultCallback{}};
     receiverRaw = &receiver;
+    PollHost host;
+    host.add([&] { return receiver.poll(); });
     if (!receiver.error().empty()) return 68;
     if (!controller->beginPickFile()) return 62;
     if (!controller->setPendingFile(QUrl::fromLocalFile(sourcePath)).isEmpty()) return 63;

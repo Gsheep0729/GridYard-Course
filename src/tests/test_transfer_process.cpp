@@ -9,6 +9,7 @@
 */
 
 #include "TransferService.h"
+#include "support/poll_host.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -56,6 +57,8 @@ int main()
                 changed.notify_all();
             }};
             service = &receiver;
+            PollHost host;
+            host.add([&] { return receiver.poll(); });
             const auto port = receiver.port();
             if (!receiver.error().empty() || ::write(channel[1], &port, sizeof(port)) != sizeof(port)) ::_exit(4);
             std::unique_lock lock{mutex};
@@ -86,6 +89,8 @@ int main()
             finished = true;
             changed.notify_all();
         }};
+        PollHost host;
+        host.add([&] { return sender.poll(); });
         if (outcome == 0 && (!sender.error().empty() || !sender.send("127.0.0.1", port, root / "source",
                               u"process", u"device", u"sender"))) outcome = 8;
         if (outcome == 0) {

@@ -13,6 +13,8 @@ set(GRIDYARD_CLIENT_CORE_SOURCES
     core/FileWorker.cpp
     core/StorageWorker.h
     core/StorageWorker.cpp
+    core/TransferWorker.h
+    core/TransferWorker.cpp
 )
 
 set(GRIDYARD_CLIENT_QML_FILES

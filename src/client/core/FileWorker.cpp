@@ -21,6 +21,12 @@ FileWorker::FileWorker() = default;
 // 析构只释放自身，未执行任务由停机流程丢弃
 FileWorker::~FileWorker() = default;
 
+// 装配线程：把 Worker 交给事件循环线程
+void FileWorker::attachToThread(QThread *thread)
+{
+    moveToThread(thread);
+}
+
 // 排队执行文件任务，所属线程内直接执行
 void FileWorker::execute(std::function<void()> work)
 {

@@ -9,6 +9,7 @@
 */
 
 #include "TransferService.h"
+#include "support/poll_host.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -57,6 +58,10 @@ int main()
             ++sent;
             changed.notify_all();
         }};
+        PollHost receiverHost;
+        receiverHost.add([&] { return receiver.poll(); });
+        PollHost senderHost;
+        senderHost.add([&] { return sender.poll(); });
         if (!receiver.error().empty() || !sender.error().empty()) outcome = 2;
         if (outcome == 0 && !sender.send("127.0.0.1", receiver.port(), root / "file", u"first", u"id", u"sender")) outcome = 3;
         if (outcome == 0) {

@@ -10,6 +10,7 @@
 
 #include "SendSession.h"
 #include "TransferService.h"
+#include "support/poll_host.h"
 #include "codec/frame_codec_core.h"
 #include "storage/TransferHistory.h"
 
@@ -59,6 +60,8 @@ int main()
             history->write(HistoryRecord{"timeout", "source", terminal.size, "receive", "peer", 0,
                                          "failed", terminal.result == TransferService::Result::TimedOut ? "超时" : "其他"});
         });
+        PollHost host;
+        host.add([&] { return receiver.poll(); });
         const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) return 2;
         sockaddr_in address{};

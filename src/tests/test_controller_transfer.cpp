@@ -11,6 +11,7 @@
 #include "core/AppController.h"
 #include "storage/TransferHistory.h"
 #include "TransferService.h"
+#include "TransferWorker.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -37,7 +38,11 @@ public:
     // 模拟回执入队失败
     static void failReceipt(AppController *controller)
     {
-        controller->_transfer->setReceiptSender([](const auto &) { return false; });
+        QMetaObject::invokeMethod(controller->_transferWorker,
+                                  [worker = controller->_transferWorker] {
+                                      worker->setReceiptSender([](const auto &) { return false; });
+                                  },
+                                  Qt::BlockingQueuedConnection);
     }
     // 在界面线程建立一笔待验证任务
     static void begin(AppController *controller, const QString &session)

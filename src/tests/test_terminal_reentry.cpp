@@ -9,6 +9,7 @@
 */
 
 #include "TransferService.h"
+#include "support/poll_host.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -49,6 +50,10 @@ int main()
             changed.notify_all();
         }, {}};
         TransferService sender{0, root, {}, {}};
+        PollHost receiverHost;
+        receiverHost.add([&] { return receiver.poll(); });
+        PollHost senderHost;
+        senderHost.add([&] { return sender.poll(); });
         sender.setOpenDispatcher([&](std::function<void()> notify) {
             {
                 std::lock_guard lock{mutex};

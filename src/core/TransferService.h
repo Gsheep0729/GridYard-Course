@@ -5,13 +5,14 @@
 * @author  GridYard Team
 * @brief   单文件传输的网络入口
 *
-* 会话状态由独立业务线程持有，网络事件经队列投递，阻塞文件任务交
-* 注入的执行器处理。
+* 会话状态由调用方线程独占：调用方反复 poll() 排空投递队列并驱动
+* 网络事件，阻塞文件任务交注入的执行器处理。
 */
 
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -49,15 +50,27 @@ public:
     using OpenDispatcher = std::function<void(std::function<void()>)>;
     using BlockingTaskRunner = std::function<void(std::function<void()> work)>;
 
-    // 回调在业务线程执行，界面操作须投递，析构须在其他线程完成
+    // 回调在归属线程执行，界面操作须投递，析构须在其他线程完成
     // 创建监听器并配置接收目录与事件通知
     TransferService(std::uint16_t port, std::filesystem::path directory,
                     OfferCallback offer, ResultCallback result, std::filesystem::path logPath = {},
                     std::chrono::milliseconds idleTimeout = std::chrono::seconds{30});
-    // 排空业务线程并清理会话，销毁前须保证文件任务执行器已排空
+    // 销毁前须保证文件任务执行器已排空；会话清理在调用线程完成
     ~TransferService();
     TransferService(const TransferService &) = delete;
     TransferService &operator=(const TransferService &) = delete;
+    // 归属线程：排空投递队列、驱动网络一次、检查无进展时限，返回本轮处理量
+    std::size_t poll();
+    // 归属线程：只检查无进展时限，网络由外部单独驱动时使用
+    void checkDeadline(std::chrono::steady_clock::time_point now);
+    // 停止监听与全部连接，须在归属线程调用
+    void closeAll();
+    // 停止反应堆引擎并注销归属，须在归属线程调用
+    void requestStop();
+    // 结束在途会话为失败并清空对外回调与连接表，须在归属线程调用
+    void shutdownSession();
+    // 归属线程：设置连接日志出口
+    void setLogSink(std::function<void(const std::string &)> sink);
     // 返回监听失败说明
     const std::string &error() const;
     // 返回实际监听端口
@@ -73,7 +86,7 @@ public:
     void setTerminalCallback(TerminalCallback callback);
     // 设置等待文件大小后调用的历史回调
     void setHistoryCallback(HistoryCallback callback);
-    // 设置业务线程的字节进度通知
+    // 设置归属线程的字节进度通知
     void setProgressCallback(ProgressCallback callback);
     // 设置同步执行的回执发送策略，空策略使用默认网络发送
     void setReceiptSender(ReceiptSender sender);
@@ -84,8 +97,6 @@ public:
     // 测试连接可达性，结果由网络线程回调
     void connectToHost(const std::string &address, std::uint16_t port,
                        std::function<void(const std::string &)> callback);
-    // 判断排队通知是否仍属于当前接收请求
-    bool currentOffer(std::uint64_t generation);
     // 对当前接收请求做一次决定
     bool decide(bool accept);
     // 异步取消指定会话，等待确认时按拒绝处理
