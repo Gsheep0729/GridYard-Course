@@ -282,11 +282,6 @@ bool NetReactor::onReactorThread() const
     return owner != ThreadId{} && owner == std::this_thread::get_id();
 }
 
-// 唤醒 Reactor 线程（asio 投递通道自带跨线程唤醒，保留入口兼容既有调用方）
-void NetReactor::wakeup()
-{
-}
-
 // 事件引擎上下文（核心套接字类与独立服务入口使用）
 boost::asio::io_context &NetReactor::engineContext()
 {
