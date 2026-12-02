@@ -199,6 +199,11 @@ credentials.*
 *.orig
 *.tmp
 .~lock.*#
+# Visual Paradigm 工程自动备份与锁文件
+*.vpp.bak_*
+*.vpp.vbak
+*.vpp.before-*
+.*.vpp.lck
 
 
 # ============================================================================
