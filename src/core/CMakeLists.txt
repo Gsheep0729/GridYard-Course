@@ -12,6 +12,8 @@ add_library(gridyard_storage STATIC
     storage/InstanceRegistry.cpp
     storage/InstanceStore.h
     storage/InstanceStore.cpp
+    storage/StorageBroker.h
+    storage/StorageBroker.cpp
     storage/IncomingFile.h
     storage/IncomingFile.cpp
     storage/PicoSha2.h

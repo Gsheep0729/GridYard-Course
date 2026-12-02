@@ -32,8 +32,7 @@ class QThread;
 class QTimer;
 class ReceiveDesk;
 class ReceiveDirectory;
-class InstanceConfig;
-class InstanceRegistry;
+class StorageBroker;
 class FileWorker;
 class StorageWorker;
 class TransferWorker;
@@ -359,13 +358,12 @@ private:
     QString _localDeviceName;  // 启动时解析的主机名
     bool _developerEnabled{false};  // 已保存的开关
     bool _fixture{false};  // 本进程是否为自动拉起的测试实例
-    std::unique_ptr<InstanceConfig> _config{nullptr};  // 实例配置及路径
-    std::unique_ptr<InstanceRegistry> _registry{nullptr};  // 本机实例注册表
+    std::unique_ptr<StorageBroker> _storage{nullptr};  // 数据层代管者：配置、注册表与实例目录
     std::unique_ptr<QThread> _storageThread{nullptr};  // 存储 Worker 的事件循环线程
     StorageWorker *_storageWorker{nullptr};  // 历史读写 Worker，由 finished→deleteLater 回收
     std::unique_ptr<QThread> _fileThread{nullptr};  // 文件 Worker 的事件循环线程
     FileWorker *_fileWorker{nullptr};  // 阻塞文件任务 Worker，由 finished→deleteLater 回收
-    QString _historyWarning;  // 最近存储故障
+    QString _storageWarning;  // 最近存储故障
     std::unique_ptr<QThread> _transferThread{nullptr};  // 会话与网络 Worker 的事件循环线程
     TransferWorker *_transferWorker{nullptr};  // 单文件会话与网络 Worker，由 finished→deleteLater 回收
     quint16 _boundPort{0};  // 启动握手得到的实际监听端口

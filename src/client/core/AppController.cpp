@@ -33,8 +33,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
+#include <string>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -43,12 +42,9 @@
 #include "ReceiveDesk.h"
 #include "StorageWorker.h"
 #include "TransferWorker.h"
-#include "storage/InstanceConfig.h"
-#include "storage/InstanceRegistry.h"
-#include "storage/InstanceStore.h"
 #include "storage/ReceiveDirectory.h"
 #include "storage/ShutdownDeadline.h"
-#include "storage/TransferHistory.h"
+#include "storage/StorageBroker.h"
 
 namespace {
 
@@ -86,9 +82,8 @@ AppController::AppController(QObject *parent)
     : QObject{parent}
     , _instance{qApp->property("instanceNumber").toInt()}
     , _fixture{qApp->property("fixture").toBool()}
-    , _config{std::make_unique<InstanceConfig>(_instance)}
-    , _registry{std::make_unique<InstanceRegistry>()}
-    , _receiveDirectory{std::make_unique<ReceiveDirectory>(_config->receivePath())}
+    , _storage{std::make_unique<StorageBroker>(_instance)}
+    , _receiveDirectory{std::make_unique<ReceiveDirectory>(_storage->receivePath())}
     , _receiveDesk{std::make_unique<ReceiveDesk>(*_receiveDirectory)}
 {
     startStorage();
@@ -96,17 +91,13 @@ AppController::AppController(QObject *parent)
     startTransfer();
     _localDeviceName = QSysInfo::machineHostName();
     if (_localDeviceName.isEmpty()) _localDeviceName = QStringLiteral("GridYard");
-    _developerEnabled = _config->developerEnabled();
+    _developerEnabled = _storage->developerEnabled();
     // 草稿从已保存值起步，打开设置前不会误报未保存修改
     _settingsDraftPath = receiveRootPath();
     _settingsDraftDeveloper = _developerEnabled;
-    std::error_code ec;
-    std::filesystem::create_directories(_config->receivePath(), ec);
     _receiveDesk->refresh();
-    ec.clear();
-    std::filesystem::create_directories(_config->logPath().parent_path(), ec);
-    std::ofstream log{_config->logPath(), std::ios::app};
-    log << networkStatus().toStdString() << '\n';
+    // 首行记录监听状态，接收与日志目录由代管者构造时准备
+    _storage->appendLog(networkStatus().toStdString());
     // 轮询常驻，不随开关启停；开关只门控条目同步与自动拉起
     _pollTimer = new QTimer{this};
     connect(_pollTimer, &QTimer::timeout, this, &AppController::pollInstances);
@@ -118,12 +109,17 @@ AppController::AppController(QObject *parent)
 void AppController::startStorage()
 {
     _storageThread = std::make_unique<QThread>();
-    _storageWorker = new StorageWorker{_config->databasePath(), _config->logPath()};
+    _storageWorker = new StorageWorker{_storage->databasePath(), _storage->logPath()};
     _storageWorker->attachToThread(_storageThread.get());
+    // 历史查询与清库前后的关库、重开都转交同一个 Worker，代管者是唯一入口
+    _storage->setHistorySink(
+        [worker = _storageWorker](const std::string &session) { worker->queryText(session); },
+        [worker = _storageWorker] { worker->close(); },
+        [worker = _storageWorker] { worker->reopen(); });
     // 删除连接先于线程启动建立，线程收尾时在 Worker 线程完成析构
     connect(_storageThread.get(), &QThread::finished, _storageWorker, &QObject::deleteLater);
     connect(_storageWorker, &StorageWorker::historyWarning, this, [this](const QString &detail) {
-        _historyWarning = tr("传输历史可能缺失：%1").arg(detail);
+        _storageWarning = tr("传输历史可能缺失：%1").arg(detail);
         emit historyWarningChanged();
     });
     connect(_storageWorker, &StorageWorker::queryFinished, this, &AppController::historyQueryResult,
@@ -174,8 +170,8 @@ void AppController::startTransfer()
     auto startup = std::make_shared<TransferWorkerStartup>();
     auto ready = std::make_shared<QSemaphore>();
     const auto port = static_cast<std::uint16_t>(35100 + _instance * 10);
-    const auto directory = _config->receivePath();
-    const auto logPath = _config->logPath();
+    const auto directory = _storage->receivePath();
+    const auto logPath = _storage->logPath();
     QMetaObject::invokeMethod(_transferWorker,
                               [worker = _transferWorker, port, directory, logPath, startup, ready] {
                                   *startup = worker->initialize(port, directory, logPath);
@@ -323,8 +319,7 @@ AppController::~AppController()
         _storageThread->wait();
     }
     _storageWorker = nullptr;
-    std::ofstream log{_config->logPath(), std::ios::app};
-    log << "网络已停止\n";
+    _storage->appendLog("网络已停止");
 }
 
 // 进程内唯一实例，首次调用时完成装配并加载窗口
@@ -688,10 +683,10 @@ bool AppController::developerEnabled() const { return _developerEnabled; }
 QString AppController::resourcePaths() const
 {
     return tr("配置：%1\n日志：%2\n接收：%3\n数据库：%4")
-        .arg(QString::fromStdString(_config->configPath().string()),
-             QString::fromStdString(_config->logPath().string()),
-             QString::fromStdString(_config->receivePath().string()),
-             QString::fromStdString(_config->databasePath().string()));
+        .arg(QString::fromStdString(_storage->configPath().string()),
+             QString::fromStdString(_storage->logPath().string()),
+             QString::fromStdString(_storage->receivePath().string()),
+             QString::fromStdString(_storage->databasePath().string()));
 }
 
 // 返回设置页的路径草稿
@@ -749,23 +744,17 @@ QString AppController::saveDeveloperEnabled(bool enabled)
 // 目录准备及配置保存成功后才更新界面读取的路径
 QString AppController::saveSettings(bool enabled, const QString &path)
 {
-    const std::filesystem::path requested{path.toStdString()};
-    if (!requested.is_absolute() || path.contains('\n') || path.contains('\r')) {
-        return tr("请输入有效的绝对路径。");
-    }
-    std::error_code ec;
-    std::filesystem::create_directories(requested, ec);
-    if (ec || !std::filesystem::is_directory(requested, ec) || ec) {
-        return tr("无法准备接收目录，请检查路径。");
-    }
-    if (!_config->saveSettings(enabled, requested)) return tr("保存失败，请检查配置目录。");
+    const auto result = _storage->saveSettings(enabled, path.toStdString());
+    if (result == StorageBroker::SettingsResult::InvalidPath) return tr("请输入有效的绝对路径。");
+    if (result == StorageBroker::SettingsResult::DirectoryError) return tr("无法准备接收目录，请检查路径。");
+    if (result == StorageBroker::SettingsResult::SaveFailed) return tr("保存失败，请检查配置目录。");
     // 先落盘再收尾，写反会让新进程读到旧开关
     const bool closingDeveloper = _developerEnabled && !enabled;
     _receiveDesk.reset();
-    _receiveDirectory = std::make_unique<ReceiveDirectory>(_config->receivePath());
+    _receiveDirectory = std::make_unique<ReceiveDirectory>(_storage->receivePath());
     _receiveDesk = std::make_unique<ReceiveDesk>(*_receiveDirectory);
     _receiveDesk->refresh();
-    const auto directory = _config->receivePath();
+    const auto directory = _storage->receivePath();
     QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, directory] { worker->setDirectory(directory); },
                               Qt::QueuedConnection);
     _developerEnabled = enabled;
@@ -804,10 +793,10 @@ bool AppController::fixtureLaunchAllowed() const
     if (!_networkError.isEmpty() || _boundPort == 0) return false;  // 监听失败时拉起的对端也连不上
     if (_launchPending) return false;  // 一次拉起在途时不派生第二个
     if (_fixtureFailures >= 2) return false;  // 拉起失败后同一运行内最多再试一次
-    if (!_registry || !_registry->available()) return false;
-    for (const auto &entry : _registry->readAll()) {
+    if (!_storage->registryAvailable()) return false;
+    for (const auto &entry : _storage->registryEntries()) {
         if (entry.instance == _instance) continue;
-        if (_registry->isAlive(entry)) return false;  // 已有存活实例不再拉起
+        if (_storage->registryIsAlive(entry)) return false;  // 已有存活实例不再拉起
     }
     return true;
 }
@@ -887,16 +876,16 @@ void AppController::finishChildLaunch(const QString &reason)
 // 两秒一轮：先清过期，再按开关同步条目与拉起，最后消费打开请求
 void AppController::pollInstances()
 {
-    if (_registry && _registry->available()) _registry->pruneExpired();
+    if (_storage->registryAvailable()) _storage->pruneRegistry();
     syncLocalInstances();
     if (_developerEnabled && !_fixture) maybeLaunchFixture();
     // 请求消费不受开关门控：关闭开关后的实例同样要能被唤起
-    if (_instance == 0 && _registry && _registry->available()) {
-        for (const auto &request : _registry->readOpenRequests()) {
+    if (_instance == 0 && _storage->registryAvailable()) {
+        for (const auto &request : _storage->openRequests()) {
             const auto path = QString::fromStdString(request.path.string());
-            if (!_registry->isProcessAlive(request.pid, request.procStart, request.bootId)) {
+            if (!_storage->registryIsProcessAlive(request.pid, request.procStart, request.bootId)) {
                 // 请求方已退出，直接丢弃，避免下轮再触发
-                _registry->removeOpenRequest(request);
+                _storage->removeOpenRequest(request);
                 _handledRequests.remove(path);
                 continue;
             }
@@ -904,7 +893,7 @@ void AppController::pollInstances()
                 _handledRequests.insert(path);
                 emit openRequestHandled();
             }
-            if (_registry->removeOpenRequest(request)) _handledRequests.remove(path);
+            if (_storage->removeOpenRequest(request)) _handledRequests.remove(path);
         }
     }
 }
@@ -913,9 +902,9 @@ void AppController::pollInstances()
 void AppController::syncLocalInstances()
 {
     QVariantList entries;
-    if (_developerEnabled && _registry && _registry->available()) {
-        for (const auto &entry : _registry->readAll()) {
-            if (entry.instance == _instance || !_registry->isAlive(entry)) continue;
+    if (_developerEnabled && _storage->registryAvailable()) {
+        for (const auto &entry : _storage->registryEntries()) {
+            if (entry.instance == _instance || !_storage->registryIsAlive(entry)) continue;
             // 监听失败的实例没有可连端口，列出来只会误导
             if (entry.port == 0) continue;
             QVariantMap item;
@@ -949,7 +938,7 @@ void AppController::syncLocalInstances()
 // 关闭开发者模式时按注册表终止其他实例，失败逐级升级到强杀
 void AppController::stopChildInstances()
 {
-    if (!_registry || !_registry->available()) return;
+    if (!_storage->registryAvailable()) return;
     struct Target {
         int instance;
         long pid;
@@ -957,10 +946,10 @@ void AppController::stopChildInstances()
         std::string bootId;
     };
     std::vector<Target> targets;
-    for (const auto &entry : _registry->readAll()) {
+    for (const auto &entry : _storage->registryEntries()) {
         if (entry.instance == _instance) continue;
-        if (!_registry->isProcessAlive(entry.pid, entry.procStart, entry.bootId)) {
-            _registry->removeEntry(entry.instance);
+        if (!_storage->registryIsProcessAlive(entry.pid, entry.procStart, entry.bootId)) {
+            _storage->removeRegistryEntry(entry.instance);
             continue;
         }
         targets.push_back({entry.instance, entry.pid, entry.procStart, entry.bootId});
@@ -975,7 +964,7 @@ void AppController::stopChildInstances()
             bool all = true;
             for (std::size_t index = 0; index < pending.size(); ++index) {
                 if (exited[index]) continue;
-                if (!_registry->isProcessAlive(pending[index].pid, pending[index].procStart, pending[index].bootId)) {
+                if (!_storage->registryIsProcessAlive(pending[index].pid, pending[index].procStart, pending[index].bootId)) {
                     exited[index] = true;
                     continue;
                 }
@@ -988,12 +977,12 @@ void AppController::stopChildInstances()
     waitExited(targets, std::chrono::milliseconds{3000});
     // 超时仍未退出的按身份复核后强杀，再等一秒
     for (const auto &target : targets) {
-        if (!_registry->isProcessAlive(target.pid, target.procStart, target.bootId)) continue;
+        if (!_storage->registryIsProcessAlive(target.pid, target.procStart, target.bootId)) continue;
         ::kill(static_cast<pid_t>(target.pid), SIGKILL);
     }
     waitExited(targets, std::chrono::milliseconds{1000});
     // 只清表项，实例数据留给清空缓存与删除入口
-    for (const auto &target : targets) _registry->removeEntry(target.instance);
+    for (const auto &target : targets) _storage->removeRegistryEntry(target.instance);
 }
 
 // 请求按正常关窗流程退出，让在途任务仍能走既有确认框
@@ -1025,16 +1014,15 @@ void AppController::refreshInstanceList()
 {
     QVariantList list;
     std::vector<int> running;
-    if (_registry && _registry->available()) {
-        for (const auto &entry : _registry->readAll()) {
-            if (entry.instance == _instance || _registry->isAlive(entry)) running.push_back(entry.instance);
+    if (_storage->registryAvailable()) {
+        for (const auto &entry : _storage->registryEntries()) {
+            if (entry.instance == _instance || _storage->registryIsAlive(entry)) running.push_back(entry.instance);
         }
     }
     const auto runningState = [&running](int instance) {
         return std::find(running.begin(), running.end(), instance) != running.end();
     };
-    const InstanceStore store;
-    for (const auto &summary : store.list(InstanceConfig{0})) {
+    for (const auto &summary : _storage->listInstances()) {
         QVariantMap item;
         item.insert(QStringLiteral("instance"), summary.instance);
         item.insert(QStringLiteral("name"), summary.instance == 0
@@ -1073,55 +1061,20 @@ void AppController::refreshInstanceList()
 QString AppController::clearCache(bool includeStopped)
 {
     if (_transferBusy || _offerPending) return tr("有任务正在进行，暂时不能清空缓存。");
-    // 数据库连接还在时删库会让后续写入落到已删除的文件上；
-    // Worker 内同步关闭并保留限时兜底，存储线程卡住时不让界面无限等待
+    // 关库、删文件、重建配置与重开都交给代管者；
+    // 限时兜底保证存储线程卡住时不让界面无限等待
     {
         ShutdownDeadline deadline;
-        QMetaObject::invokeMethod(_storageWorker, [worker = _storageWorker] { worker->close(); },
-                                  Qt::BlockingQueuedConnection);
+        _storage->clearCache(includeStopped);
     }
-    const auto database = _config->databasePath();
-    const auto logPath = _config->logPath();
-    std::error_code error;
-    std::filesystem::remove(database, error);
-    error.clear();
-    std::filesystem::remove(database.string() + "-wal", error);
-    error.clear();
-    std::filesystem::remove(database.string() + "-shm", error);
-    error.clear();
-    std::filesystem::remove(logPath, error);
-    error.clear();
-    std::filesystem::remove_all(_config->configPath().parent_path(), error);
-    error.clear();
-    if (includeStopped) {
-        const InstanceStore store;
-        for (const auto &summary : store.list(InstanceConfig{0})) {
-            if (summary.instance == _instance) continue;
-            bool alive = false;
-            if (_registry && _registry->available()) {
-                for (const auto &entry : _registry->readAll()) {
-                    if (entry.instance == summary.instance && _registry->isAlive(entry)) alive = true;
-                }
-            }
-            if (alive) continue;  // 运行中的子实例由它自己管理，跳过
-            store.clearCache(summary.instance);
-        }
-    }
-    // 重建路径与存储持有者，否则内存里仍指向已删除的目录
-    _config = std::make_unique<InstanceConfig>(_instance);
-    _receiveDirectory = std::make_unique<ReceiveDirectory>(_config->receivePath());
+    _receiveDirectory = std::make_unique<ReceiveDirectory>(_storage->receivePath());
     _receiveDesk = std::make_unique<ReceiveDesk>(*_receiveDirectory);
     _receiveDesk->refresh();
-    // 删除完成后由同一 Worker 重开，新库只含表结构
-    _storageWorker->reopen();
-    const auto directory = _config->receivePath();
+    const auto directory = _storage->receivePath();
     QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, directory] { worker->setDirectory(directory); },
                               Qt::QueuedConnection);
-    std::filesystem::create_directories(_config->receivePath(), error);
-    error.clear();
-    std::filesystem::create_directories(_config->logPath().parent_path(), error);
     // 无配置按开启处理，清空后回到首启状态
-    _developerEnabled = _config->developerEnabled();
+    _developerEnabled = _storage->developerEnabled();
     emit developerEnabledChanged();
     emit receiveRootPathChanged();
     emit receiveStatusChanged();
@@ -1135,10 +1088,10 @@ QString AppController::clearCache(bool includeStopped)
 QString AppController::reopenInstance(int instance)
 {
     if (instance < 1 || instance > 9) return tr("实例编号需在 1 至 9 之间。");
-    if (_registry && _registry->available()) {
-        for (const auto &entry : _registry->readAll()) {
+    if (_storage->registryAvailable()) {
+        for (const auto &entry : _storage->registryEntries()) {
             if (entry.instance == instance
-                && (entry.pid == InstanceRegistry::currentPid() || _registry->isAlive(entry))) {
+                && (entry.pid == StorageBroker::currentPid() || _storage->registryIsAlive(entry))) {
                 return tr("实例 #%1 正在运行。").arg(instance);
             }
         }
@@ -1151,9 +1104,9 @@ QString AppController::reopenInstance(int instance)
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, this, [this, timer, instance] {
         bool found = false;
-        if (_registry && _registry->available()) {
-            for (const auto &entry : _registry->readAll()) {
-                if (entry.instance == instance && _registry->isAlive(entry)) found = true;
+        if (_storage->registryAvailable()) {
+            for (const auto &entry : _storage->registryEntries()) {
+                if (entry.instance == instance && _storage->registryIsAlive(entry)) found = true;
             }
         }
         if (!found) {
@@ -1172,16 +1125,15 @@ QString AppController::removeInstance(int instance)
 {
     if (instance < 0 || instance > 9) return tr("实例编号无效。");
     if (instance == _instance) return tr("不能删除正在运行的实例。");
-    if (_registry && _registry->available()) {
-        for (const auto &entry : _registry->readAll()) {
-            if (entry.instance == instance && _registry->isAlive(entry)) {
+    if (_storage->registryAvailable()) {
+        for (const auto &entry : _storage->registryEntries()) {
+            if (entry.instance == instance && _storage->registryIsAlive(entry)) {
                 return tr("实例 #%1 正在运行，无法删除。").arg(instance);
             }
         }
     }
-    const InstanceStore store;
-    if (!store.removeAll(instance)) return tr("实例 #%1 没有可删除的数据。").arg(instance);
-    if (_registry && _registry->available()) _registry->removeEntry(instance);
+    if (!_storage->removeInstanceData(instance)) return tr("实例 #%1 没有可删除的数据。").arg(instance);
+    if (_storage->registryAvailable()) _storage->removeRegistryEntry(instance);
     refreshInstanceList();
     return {};
 }
@@ -1279,6 +1231,7 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
     if (address.trimmed().isEmpty() || port < 1 || port > 65535) return fail(tr("请输入有效地址和端口。"));
     if (!file.isLocalFile() || file.toLocalFile().isEmpty()) return fail(tr("请选择本地文件。"));
     const auto path = file.toLocalFile();
+    auto filePath = QFileInfo{path}.filesystemFilePath();
     const auto session = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdU16String();
     auto sender = QSysInfo::machineHostName();
     if (sender.isEmpty()) sender = QStringLiteral("GridYard");
@@ -1286,7 +1239,7 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
     // 准入在会话 Worker 内完成，结果经 sendAdmissionResult 回到界面
     QMetaObject::invokeMethod(_transferWorker,
                               [worker = _transferWorker, address = address.trimmed().toStdString(),
-                               port = static_cast<std::uint16_t>(port), path = std::filesystem::path{path.toStdString()},
+                               port = static_cast<std::uint16_t>(port), path = std::move(filePath),
                                session, device = device.toStdU16String(), sender = sender.toStdU16String()]() mutable {
                                   worker->send(std::move(address), port, std::move(path), std::move(session),
                                                std::move(device), std::move(sender));
@@ -1336,12 +1289,12 @@ void AppController::cancelTransfer()
 }
 
 // 返回最近一次历史故障提示
-QString AppController::historyWarning() const { return _historyWarning; }
+QString AppController::historyWarning() const { return _storageWarning; }
 
-// 排队到存储 Worker，结果文字经信号回到界面线程
+// 排队到代管者，由其转交存储 Worker，结果文字经信号回到界面线程
 void AppController::queryHistory(const QString &session)
 {
-    _storageWorker->queryText(session.toStdString());
+    _storage->queryHistory(session.toStdString());
 }
 
 // 根对象为空说明 QML 加载失败，入口据此避免进入无窗口的事件循环
