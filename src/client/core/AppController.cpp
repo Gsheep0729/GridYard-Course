@@ -327,8 +327,8 @@ AppController *AppController::singleton()
 {
     if (controllerInstance == nullptr) {
         // 先登记实例再初始化界面：QML 加载期间单例会回调 create()，
-        // 此时必须拿到同一对象而不是再次装配
-        controllerInstance = new AppController{qApp};
+        // 此时必须拿到同一对象而不是再次装配；无父对象，由 shutdown() 显式销毁
+        controllerInstance = new AppController{nullptr};
         QQmlEngine::setObjectOwnership(controllerInstance, QQmlEngine::CppOwnership);
         controllerInstance->initializeUi();
     }

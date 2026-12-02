@@ -6,6 +6,9 @@
 * @brief   单文件接收会话
 *
 * 准入后等待用户决定，再检查数据块并在保存成功后生成回执。
+* 临时文件 IncomingFile 是单次接收的操作级资源句柄：由文件 Worker 创建，
+* 经 shared_ptr 作为跨线程交接令牌交给本会话；本会话接管后是唯一逻辑所有者，
+* 关闭与删除随会话在传输线程执行，其他线程不再共享访问。
 */
 
 #pragma once
@@ -71,7 +74,7 @@ private:
     std::string _digest;  // 声明的摘要
     std::uint64_t _size{0};  // 声明字节数
     std::uint64_t _received{0};  // 已写入字节数
-    std::shared_ptr<IncomingFile> _file;  // 当前临时文件
+    std::shared_ptr<IncomingFile> _file;  // 跨线程交接令牌，接管后为唯一逻辑所有者
 };
 
 // 发送端严格核对保存回执的会话、文件和成功标志
