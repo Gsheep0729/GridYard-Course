@@ -1,10 +1,17 @@
 # Boost.Asio 1.38.2（Boost 1.92.0 内嵌，Boost Software License 1.0）
-# 主仓素材提交 46abdcb9d766e85889bef4433318a441737a4cb7。
+# 素材引入基线 46abdcb9d766e85889bef4433318a441737a4cb7。
 # g++-15 / C++23 多配置与 Windows 头文件闭包共 579 文件，逐文件校验见 asio/SHA256SUMS。
 # 上游完整源码包 SHA256：c4a3b310ddd2472416e091067166b0713be97c63f38c212c484ada022fd296ce
 # 验证：在 asio 目录执行 sha256sum --check SHA256SUMS。
 
-# SQLite 3.45.0，Public Domain；主仓素材提交 46abdcb9d766e85889bef4433318a441737a4cb7。
+# SQLite 3.45.0，Public Domain；素材引入基线 46abdcb9d766e85889bef4433318a441737a4cb7。
 7956a38f236a6be6c0bb30c96ba4f85f19e5a69f6beb6d2c62c9d246972a6775  sqlite/sqlite3.c
 0c207567adc631521a353e067cfbc5044ebf11868f3c3fbf3178d6990409740e  sqlite/sqlite3.h
 b184dd1586d935133d37ad76fa353faf0a1021ff2fdedeedcc3498fff74bbb94  sqlite/sqlite3ext.h
+
+# PicoSHA2（okdshin/PicoSHA2，MIT License），上游提交 161cb3f（161cb3fc4170fa7a3eca9e582cebd27cc4d1fe29）；
+# 原件内版本注释 picosha2:20140213，原件 SHA256 为
+# b13c180161ffac8d0adc81e033e493c409457c4d1258ab9781ac80579ba3bdd8（原件未随本仓提供）；
+# 课程版仅保留增量摘要接口，裁取文件校验值：
+26eaf808584c348482a0667cd57d0afbd53c7bacaea471ab31677ac72bbc835b  ../src/core/storage/PicoSha2.h
+# 验证：在 third_party 目录执行 sha256sum --check checksums.txt。

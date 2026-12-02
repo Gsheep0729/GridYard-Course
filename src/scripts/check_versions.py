@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """核对课程版版本声明与更新日志的一致性。
 
-校验范围是主仓口径的三段数字版本：src/CMakeLists.txt 的 project VERSION 为
+校验范围是课程版的三段数字版本：src/CMakeLists.txt 的 project VERSION 为
 权威来源，src/client/main.cpp 的应用版本、README.md 的项目版本行和
 src/scripts/PKGBUILD 的 pkgver 三处必须与之一致；根目录 CHANGELOG.md 必须
 存在同版本条目。

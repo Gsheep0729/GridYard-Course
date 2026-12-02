@@ -18,7 +18,7 @@
 
 GridYard 课程版面向局域网中的单文件交接。发送方手动填写接收方地址与端口，选择文件；接收方确认后，双方显示传输进度和结果。程序使用 Qt Quick/QML 界面、Boost.Asio 网络事件循环和 SQLite 本地传输记录。
 
-> 当前范围为单文件交接。自动发现、设备目录、文字聊天、目录传输和系统托盘不在课程版现有功能内。真实双机验证及其他交付前置条件见[交付验收摘要](doc/交付验收摘要.md)。
+> 当前范围为单文件交接。自动发现、持久设备目录、文字聊天、目录传输和系统托盘不在课程版现有功能内。真实双机验证及其他交付前置条件见[交付验收摘要](doc/交付验收摘要.md)。
 
 ---
 
@@ -70,6 +70,7 @@ GridYard 课程版面向局域网中的单文件交接。发送方手动填写�
 | 界面 | Qt 6 Quick/QML |
 | 网络 | Boost.Asio 1.38.2，随源码提供 |
 | 数据库 | SQLite 3.45.0，随源码提供 |
+| 完整性校验 | PicoSHA2 增量 SHA-256，随源码提供 |
 | 构建系统 | CMake 4.2.3 及以上、Ninja |
 | 编译器 | GCC 15 |
 | 平台 | Linux |
@@ -153,7 +154,7 @@ CTest 按顺序运行，不使用并行参数；如环境设置了 `CTEST_PARALL
 
 ## 系统架构
 
-课程版按四层组织，界面通过控制器提交操作并读取状态，核心与基础设施使用纯 C++ 实现。
+课程版按四层组织，界面通过控制器提交操作并读取状态，核心与基础设施使用纯 C++ 实现。界面线程不执行网络和文件 I/O；网络与会话、文件任务、存储写入分别由客户端层的 Worker 线程承担。网络层由单线程事件反应器驱动 Boost.Asio 的 `io_context`，回调在该线程串行执行。
 
 ```mermaid
 graph TD
@@ -230,7 +231,7 @@ GridYard/
 | 历史查询 | 按会话标识查询，不提供历史列表 |
 | 功能范围 | 不提供自动发现、文字聊天、目录传输或系统托盘 |
 
-v1.0.0 为课程交付候选，阶段 0 独立验收尚未通过，真实双机验收尚未执行；已知问题与待验证项目见[交付验收摘要](doc/交付验收摘要.md)。
+v1.2.0 为本轮课程合规整改版本，已执行的构建、测试与实机项以及未执行项见[交付验收摘要](doc/交付验收摘要.md)。1.0.0 阶段 0 的取消交错定向复验仍未完成，真实双机验收与教师确认事项也尚未完成。
 
 ---
 
@@ -267,4 +268,4 @@ v1.0.0 为课程交付候选，阶段 0 独立验收尚未通过，真实双机�
 
 ## 许可证
 
-项目许可证见 [LICENSE](LICENSE)。内置 Boost.Asio 1.38.2 使用 [Boost Software License 1.0](third_party/asio/LICENSE_1_0.txt)，SQLite 3.45.0 属于公共领域，校验值见 [checksums.txt](third_party/checksums.txt)。
+项目许可证见 [LICENSE](LICENSE)。内置 Boost.Asio 1.38.2 使用 [Boost Software License 1.0](third_party/asio/LICENSE_1_0.txt)，SQLite 3.45.0 属于公共领域，PicoSHA2 的增量 SHA-256 实现使用 MIT License，原始版权声明与许可证原文保留在 [src/core/storage/PicoSha2.h](src/core/storage/PicoSha2.h)；校验值见 [checksums.txt](third_party/checksums.txt)。
