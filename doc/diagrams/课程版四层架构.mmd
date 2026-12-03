@@ -3,9 +3,9 @@ classDiagram
         class Main入口 {
             main()
         }
-        class WorkspacePanel {
-            绑定版本路径和任务状态
-            提交发送与接收决定
+        class MainQML["Main.qml（三栏主窗口与弹窗）"] {
+            绑定只读状态属性()
+            提交发送、确认与设置意图()
         }
     }
     namespace 应用逻辑层 {
@@ -16,20 +16,60 @@ classDiagram
             saveSettings()
             sendFile()
             decideOffer()
+            cancelTransfer()
             queryHistory()
+            clearCache()
             shutdown()
         }
         class QQmlApplicationEngine
+        class TransferWorker {
+            attachToThread()
+            initialize()
+            send()
+            decide()
+            cancel()
+            stopNetwork()
+        }
+        class FileWorker {
+            attachToThread()
+            execute()
+        }
+        class StorageWorker {
+            attachToThread()
+            initialize()
+            write()
+            queryText()
+            closeAndQuit()
+            reopen()
+        }
     }
     namespace 核心业务层 {
         class ReceiveDesk {
-            refresh()
             receiveRoot()
+            refresh()
+            status()
             statusLabel()
         }
+        class ReceiveStatus {
+            <<enumeration>>
+            Unchecked
+            Directory
+            Missing
+            Other
+            Error
+        }
+        class FrameCodecCore {
+            feed()
+            build()
+        }
+        class SingleFileRequest {
+            validSingleFileRequest()
+        }
         class TransferService {
+            poll()
             send()
             decide()
+            cancel()
             setDirectory()
         }
         class SendSession {
@@ -41,18 +81,6 @@ classDiagram
             decide()
             chunk()
             disconnected()
-        }
-        class FrameCodecCore {
-            feed()
-            build()
-        }
-        class ReceiveStatus {
-            <<enumeration>>
-            Unchecked
-            Directory
-            Missing
-            Other
-            Error
         }
     }
     namespace 数据与基础设施层 {
@@ -68,49 +96,86 @@ classDiagram
             Other
             Error
         }
+        class StorageBroker {
+            saveSettings()
+            clearCache()
+            listInstances()
+            queryHistory()
+            pruneRegistry()
+            removeInstanceData()
+        }
         class InstanceConfig {
             receivePath()
+            developerEnabled()
             saveSettings()
         }
-        class IncomingFile {
-            append()
-            publish()
+        class InstanceRegistry {
+            writeEntry()
+            entries()
+            prune()
+        }
+        class InstanceStore {
+            listInstances()
+            removeInstance()
         }
         class TransferHistory {
             write()
             query()
+            appendLog()
         }
         class SQLite
+        class IncomingFile {
+            append()
+            publish()
+            cleanup()
+        }
         class TcpListener {
             connectToHost()
             write()
             stopConnections()
         }
+        class NetReactor {
+            pollOnce()
+            watch()
+            unwatchNow()
+            scheduleAfter()
+            requestStop()
+        }
         class 文件系统 {
-            配置与文件读写
+            配置、注册表与文件读写()
         }
     }
-    Main入口 ..> AppController : 启动和关闭
-    WorkspacePanel ..> AppController : 绑定状态并提交操作
+
+    Main入口 ..> AppController : 启动与停机
+    MainQML ..> AppController : 绑定状态并提交意图
     AppController *-- QQmlApplicationEngine : 持有
+    AppController --> StorageWorker : 线程调度
+    AppController --> FileWorker : 线程调度
+    AppController --> TransferWorker : 线程调度
+    TransferWorker --> FileWorker : 投递文件任务
+    TransferWorker --> StorageWorker : 投递终态与日志
     AppController *-- ReceiveDesk : 持有
     AppController *-- ReceiveDirectory : 持有
-    AppController *-- InstanceConfig : 持有
-    AppController *-- TransferService : 持有
-    AppController *-- TransferHistory : 持有
-    TransferHistory *-- SQLite : 存储线程持有连接
-    TransferService *-- SendSession : 持有当前发送
-    TransferService *-- ReceiveSession : 持有当前接收
-    TransferService *-- FrameCodecCore : 持有连接解码器
-    TransferService *-- TcpListener : 持有网络线程
-    ReceiveSession *-- IncomingFile : 持有临时文件
-    SendSession ..> 文件系统 : 读取源文件
-    IncomingFile ..> 文件系统 : 临时写入和发布
-    InstanceConfig ..> 文件系统 : 读取与保存配置
+    AppController *-- StorageBroker : 持有
+    TransferWorker *-- TransferService : 独占持有
+    StorageWorker *-- TransferHistory : 独占连接
     ReceiveDesk --> ReceiveDirectory : 非拥有引用
-    ReceiveDesk --> ReceiveStatus : 保存业务状态
-    ReceiveDirectory ..> DirectoryEntryState : 查询结果
-    ReceiveDirectory ..> 文件系统 : 只读查询
+    ReceiveDesk --> ReceiveStatus : 保存状态
+    TransferService *-- FrameCodecCore : 持有
+    TransferService ..> SingleFileRequest : 校验请求
+    TransferService *-- SendSession : 持有
+    TransferService *-- ReceiveSession : 持有
+    ReceiveSession *-- IncomingFile : 持有
+    TransferService *-- TcpListener : 持有
+    ReceiveDirectory ..> DirectoryEntryState : 返回状态
+    StorageBroker *-- InstanceConfig : 持有
+    StorageBroker *-- InstanceRegistry : 持有
+    StorageBroker *-- InstanceStore : 持有
+    StorageBroker --> StorageWorker : 委托查询与开关库
+    TransferHistory *-- SQLite : 持有连接
+    TcpListener --> NetReactor : 注册事件
+    IncomingFile ..> 文件系统 : 临时写与发布
+    InstanceConfig ..> 文件系统 : 读写配置
 
     %% 构建目标：appGridYard 链接 gridyard_core 与 gridyard_network。
     %% gridyard_core 链接 gridyard_storage 与 gridyard_network，三者均不链接 Qt。
