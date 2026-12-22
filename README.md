@@ -98,7 +98,7 @@ python3 -B src/scripts/check_versions.py
 python3 -B src/scripts/check_code_style.py
 ```
 
-`ctest` 按串行方式依次运行全部单元与集成测试（若环境变量设置了 `CTEST_PARALLEL_LEVEL`，运行前需先取消）。Arch/Manjaro 打包脚本入口见 [PKGBUILD](src/scripts/PKGBUILD)。
+`ctest` 按串行方式依次运行全部单元与集成测试（若环境变量设置了 `CTEST_PARALLEL_LEVEL`，运行前需先取消）。Arch/Manjaro 打包脚本与部署说明见 [PKGBUILD](src/scripts/PKGBUILD) 和 [Manjaro 打包与部署指南](doc/04-项目交付/Manjaro打包与部署指南.md)。
 
 ---
 
@@ -226,7 +226,7 @@ GridYard/
 | 需求规格说明书 | [GridYard（鸽邮）需求规格说明书 PDF](doc/02-需求规格/需求规格说明书.pdf) |
 | 设计图表 | [模型与图表索引](doc/01-设计模型/模型说明.md) · [四层架构图](doc/01-设计模型/导出图/04-类图-课程版四层架构.png) · [收发时序图](doc/01-设计模型/导出图/05-时序图-单文件收发.png) · [状态图](doc/01-设计模型/导出图/06-状态图-单个传输任务状态.png) |
 | 测试指南 | [单机双实例测试手册](doc/05-测试资料/单机双实例测试手册.md) · [开发者模式与多实例测试参考](doc/05-测试资料/测试参考.md) |
-| 课程与验收 | [课程范围对照](doc/03-项目设计/课程范围对照.md) · [课程版开发路线](doc/04-项目交付/课程版开发路线.md) · [交付验收摘要](doc/05-测试资料/交付验收摘要.md) |
+| 课程与验收 | [课程范围对照](doc/03-项目设计/课程范围对照.md) · [课程版开发路线](doc/04-项目交付/课程版开发路线.md) · [交付验收摘要](doc/05-测试资料/交付验收摘要.md) · [Manjaro 打包与部署指南](doc/04-项目交付/Manjaro打包与部署指南.md) |
 | 开发记录 | [开发心得：从架构设计到踩坑记录](doc/03-项目设计/开发心得_从架构设计到踩坑记录.md) · [团队分工说明](doc/04-项目交付/团队分工说明.md) · [更新日志](CHANGELOG.md) |
 
 ---

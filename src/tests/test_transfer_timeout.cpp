@@ -58,7 +58,8 @@ int main()
         }, {}, 500ms};
         receiver.setTerminalCallback([&](const auto &terminal) {
             history->write(HistoryRecord{"timeout", "source", terminal.size, "receive", "peer", 0,
-                                         "failed", terminal.result == TransferService::Result::TimedOut ? "超时" : "其他"});
+                                         terminal.result == TransferService::Result::TimedOut ? "timed_out" : "failed",
+                                         terminal.result == TransferService::Result::TimedOut ? "超时" : "其他"});
         });
         PollHost host;
         host.add([&] { return receiver.poll(); });
@@ -103,7 +104,7 @@ int main()
         auto future = found.get_future();
         reopened.query("timeout", [&found](auto record, const auto &) { found.set_value(std::move(record)); });
         const auto record = future.get();
-        if (!record || record->reason != "超时") return 14;
+        if (!record || record->state != "timed_out" || record->reason != "超时") return 14;
     }
     std::ifstream existing{directory / "existing"};
     std::string contents;

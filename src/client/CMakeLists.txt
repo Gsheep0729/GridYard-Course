@@ -94,3 +94,22 @@ target_include_directories(appGridYard PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/core
     ${CMAKE_SOURCE_DIR}/core
 )
+
+include(GNUInstallDirs)
+
+install(TARGETS appGridYard
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/gridyard.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/icons/gridyard.png
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
+)
+install(FILES ${CMAKE_SOURCE_DIR}/../LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/gridyard
+)
+install(FILES ${CMAKE_SOURCE_DIR}/../third_party/asio/LICENSE_1_0.txt
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/gridyard
+    RENAME BOOST_LICENSE_1_0.txt
+)

@@ -86,7 +86,8 @@ TransferWorkerStartup TransferWorker::initialize(std::uint16_t port, std::filesy
         record.state = terminal.result == TransferService::Result::Saved ? "saved"
             : terminal.result == TransferService::Result::Rejected ? "rejected"
             : terminal.result == TransferService::Result::Disconnected ? "disconnected"
-            : terminal.result == TransferService::Result::Cancelled ? "cancelled" : "failed";
+            : terminal.result == TransferService::Result::Cancelled ? "cancelled"
+            : terminal.result == TransferService::Result::TimedOut ? "timed_out" : "failed";
         if (terminal.result == TransferService::Result::Failed) record.reason = "传输失败";
         else if (terminal.result == TransferService::Result::Disconnected) record.reason = "连接中断";
         else if (terminal.result == TransferService::Result::TimedOut) record.reason = "传输超时";
