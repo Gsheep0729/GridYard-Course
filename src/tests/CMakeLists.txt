@@ -181,7 +181,8 @@ set_source_files_properties("${CMAKE_SOURCE_DIR}/client/utils/Style.js"
     "${CMAKE_SOURCE_DIR}/client/utils/FormatUtils.js"
     PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE)
 set(close_icons folder.svg file-archive.svg file-audio.svg file-code.svg file-document.svg
-    file-executable.svg file-generic.svg file-image.svg file-video.svg gridyard.png
+    file-executable.svg file-generic.svg file-image.svg file-video.svg
+    gridyard.png gridyard-light.svg gridyard-dark.svg gridyard-mono.svg
     icon-close.svg icon-plus.svg icon-ellipsis.svg icon-chevron-down.svg icon-chevron-right.svg
     icon-history.svg icon-clear.svg)
 set(close_icon_sources)

@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="src/client/icons/gridyard.png" width="128" alt="GridYard 鸽邮应用图标"/>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="src/client/icons/gridyard-dark.svg"/>
+  <source media="(prefers-color-scheme: light)" srcset="src/client/icons/gridyard-light.svg"/>
+  <img src="src/client/icons/gridyard.png" width="128" alt="GridYard 鸽邮应用图标"/>
+</picture>
 
 # GridYard（鸽邮）
 

@@ -71,6 +71,9 @@ qt_add_qml_module(appGridYard
         icons/file-image.svg
         icons/file-video.svg
         icons/gridyard.png
+        icons/gridyard-light.svg
+        icons/gridyard-dark.svg
+        icons/gridyard-mono.svg
         icons/icon-close.svg
         icons/icon-plus.svg
         icons/icon-ellipsis.svg
@@ -105,6 +108,10 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/gridyard.desktop
 )
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/icons/gridyard.png
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
+)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/icons/gridyard-light.svg
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+    RENAME gridyard.svg
 )
 install(FILES ${CMAKE_SOURCE_DIR}/../LICENSE
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/gridyard
