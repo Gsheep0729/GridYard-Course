@@ -46,6 +46,17 @@ struct JsonValue {
     std::vector<JsonValue> arr;
     std::vector<std::pair<std::u16string, JsonValue>> obj;
 
+    // 对象成员用递归键值容器保存自身，析构若在类内生成会遭遇尚未完整的键值对类型，
+    // 故析构在类外定义；拷贝与移动显式默认，保留搬移语义以免整棵子树被深拷贝。
+    JsonValue() = default;
+    // 仅置类型的便捷构造：供 Undefined 等无负载值直接写成 JsonValue{类型}
+    explicit JsonValue(JsonType initialType) : type(initialType) {}
+    JsonValue(const JsonValue &) = default;
+    JsonValue(JsonValue &&) = default;
+    JsonValue &operator=(const JsonValue &) = default;
+    JsonValue &operator=(JsonValue &&) = default;
+    ~JsonValue();
+
     // 数值型判定：整数字面量与浮点字面量同为数值型
     bool isNumber() const { return type == JsonType::Int64 || type == JsonType::Double; }
 
@@ -59,6 +70,9 @@ struct JsonValue {
         return nullptr;
     }
 };
+
+// 析构体在类型完整处生成，逐成员默认释放
+inline JsonValue::~JsonValue() = default;
 
 // 严格根解析：BOM 跳过、单值、根值后不得有余料；失败返回 false（调用
 // 方按自身宽松面处理）。资源耗尽类异常向外传播，不内吞
