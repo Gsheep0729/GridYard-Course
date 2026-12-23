@@ -46,9 +46,11 @@ public:
         std::int64_t completedAt{0};  // 终态发生的秒级时间
         std::filesystem::path savedPath;  // 接收端保存位置
     };
+    enum class SendStage { Preparing, Connecting, WaitingConfirm };
     using TerminalCallback = std::function<void(const Terminal &)>;
     using HistoryCallback = std::function<void(const Terminal &, bool)>;
     using ProgressCallback = std::function<void(const std::u16string &, std::uint64_t, std::uint64_t)>;
+    using StageCallback = std::function<void(const std::u16string &, SendStage, std::uint64_t, std::uint64_t)>;
     using ReceiptSender = std::function<bool(const std::function<bool()> &)>;
     using OpenDispatcher = std::function<void(std::function<void()>)>;
     using BlockingTaskRunner = std::function<void(std::function<void()> work)>;
@@ -91,6 +93,8 @@ public:
     void setHistoryCallback(HistoryCallback callback);
     // 设置归属线程的字节进度通知
     void setProgressCallback(ProgressCallback callback);
+    // 设置归属线程的发送准备阶段通知
+    void setStageCallback(StageCallback callback);
     // 设置同步执行的回执发送策略，空策略使用默认网络发送
     void setReceiptSender(ReceiptSender sender);
     // 配置连接打开通知的派发，延迟通知须在服务销毁前释放

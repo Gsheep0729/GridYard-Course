@@ -101,6 +101,11 @@ int main()
             std::lock_guard lock{receiverEvents.mutex};
             receiverEvents.terminals.push_back(terminal);
         });
+        std::vector<std::pair<TransferService::SendStage, std::uint64_t>> stages;
+        sender.setStageCallback([&](const auto &, auto stage, auto processed, auto) {
+            std::lock_guard lock{senderEvents.mutex};
+            stages.emplace_back(stage, processed);
+        });
         sender.setTerminalCallback([&](const auto &terminal) {
             std::lock_guard lock{senderEvents.mutex};
             senderEvents.terminals.push_back(terminal);
@@ -136,7 +141,24 @@ int main()
                  || receiverEvents.terminals[0].processed != 9 * 1024 * 1024
                  || senderEvents.progress.size() < 3 || receiverEvents.progress.size() < 3
                  || senderEvents.progress.back() != 9 * 1024 * 1024
-                 || receiverEvents.progress.back() != 9 * 1024 * 1024) outcome = 20;
+                 || receiverEvents.progress.back() != 9 * 1024 * 1024
+                 || stages.size() < 3
+                 || stages.front().first != TransferService::SendStage::Preparing
+                 || [&] {
+                     int last = -1;
+                     bool sawConnecting = false;
+                     bool sawWaiting = false;
+                     bool sawFullHash = false;
+                     for (const auto &[stage, processed] : stages) {
+                         const int rank = static_cast<int>(stage);
+                         if (rank < last) return true;
+                         last = rank;
+                         if (stage == TransferService::SendStage::Preparing && processed == 9 * 1024 * 1024) sawFullHash = true;
+                         if (stage == TransferService::SendStage::Connecting) sawConnecting = true;
+                         if (stage == TransferService::SendStage::WaitingConfirm) sawWaiting = true;
+                     }
+                     return !sawFullHash || !sawConnecting || !sawWaiting;
+                 }()) outcome = 20;
         else if (std::filesystem::file_size(receiverEvents.paths[0]) != 9 * 1024 * 1024) outcome = 4;
         else if (!run(source / "empty.bin", 2, true) || std::filesystem::file_size(receiverEvents.paths[1]) != 0) outcome = 5;
         else if (!run(source / "sample.bin", 3, true) || receiverEvents.paths[0] == receiverEvents.paths[2]) outcome = 6;

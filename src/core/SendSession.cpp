@@ -18,6 +18,7 @@
 #include "storage/PicoSha2.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <limits>
 #include <system_error>
@@ -29,7 +30,9 @@ constexpr std::size_t kBufferSize = 4 * 1024 * 1024;  // 与接收端读取块�
 
 // 保持同一个打开文件用于摘要与后续读取，避免文件名替换改变来源
 SendSession::SendSession(const std::filesystem::path &file, std::u16string session,
-                         std::u16string senderId, std::u16string senderName, const std::atomic_bool *cancelled)
+                         std::u16string senderId, std::u16string senderName,
+                         const std::atomic_bool *cancelled,
+                         HashProgressCallback onHashProgress)
     : _session{std::move(session)}
 {
     if (cancelled && cancelled->load()) return;
@@ -43,6 +46,12 @@ SendSession::SendSession(const std::filesystem::path &file, std::u16string sessi
     picosha2::hash256_one_by_one hasher;
     std::vector<char> buffer(kBufferSize);
     std::uint64_t read = 0;
+    auto lastReport = std::chrono::steady_clock::now();
+    bool reported = false;
+    if (onHashProgress && _size > 0) {
+        onHashProgress(0, _size);
+        reported = true;
+    }
     while (read < _size) {
         if (cancelled && cancelled->load()) return;
         const auto count = static_cast<std::streamsize>(std::min<std::uint64_t>(_size - read, buffer.size()));
@@ -50,6 +59,14 @@ SendSession::SendSession(const std::filesystem::path &file, std::u16string sessi
         if ((cancelled && cancelled->load()) || _file.gcount() != count) return;
         hasher.process(buffer.begin(), buffer.begin() + count);
         read += static_cast<std::uint64_t>(count);
+        if (onHashProgress) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!reported || read == _size || now - lastReport >= std::chrono::milliseconds{50}) {
+                onHashProgress(read, _size);
+                lastReport = now;
+                reported = true;
+            }
+        }
     }
     if ((cancelled && cancelled->load()) || _file.peek() != std::char_traits<char>::eof() || _file.bad()) return;
     _file.clear();

@@ -79,6 +79,8 @@ signals:
     // 新的接收请求，代次用于丢弃已失效的排队通知
     void offerReceived(quint64 generation, const QString &name, const QString &sender,
                        const QString &session, quint64 size);
+    // 发送准备阶段变化：0 准备校验、1 正在连接、2 等待对方确认
+    void sendStageChanged(const QString &session, int stage, quint64 processed, quint64 total);
     // 字节进度
     void progress(const QString &session, quint64 processed, quint64 total);
     // 任务终态

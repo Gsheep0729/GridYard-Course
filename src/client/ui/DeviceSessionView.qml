@@ -173,6 +173,8 @@ Frame {
                         progress: Math.round(AppController.transferRatio * 100)
                         bytesTransferred: AppController.transferProcessed
                         totalBytes: AppController.transferTotal
+                        prepareProcessed: AppController.prepareProcessed
+                        prepareRatio: AppController.prepareRatio
                         canCancel: AppController.transferBusy
                         offerPending: AppController.offerPending
 

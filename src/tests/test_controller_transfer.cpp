@@ -53,7 +53,39 @@ public:
         controller->_transferState = QStringLiteral("等待对方确认");
         controller->_transferBusy = true;
         controller->_offerPending = false;
+        controller->_prepareProcessed = 0;
+        controller->_prepareTotal = 0;
+        controller->_sendStageRank = 0;
         controller->_transferPath.clear();
+    }
+    // 模拟发送准备阶段及零字节进度回调，验证阶段单调推进
+    static void beginPreparing(AppController *controller, const QString &session)
+    {
+        controller->_progress.begin(session, 0);
+        controller->_transferSession = session;
+        controller->_transferDirection = QStringLiteral("发送");
+        controller->_transferState = QStringLiteral("正在准备");
+        controller->_transferBusy = true;
+        controller->_offerPending = false;
+        controller->_prepareProcessed = 0;
+        controller->_prepareTotal = 0;
+        controller->_sendStageRank = 0;
+        controller->_transferPath.clear();
+    }
+    // 模拟发送准备阶段的阶段推进
+    static void applyStage(AppController *controller, const QString &session, int stage, quint64 processed, quint64 total)
+    {
+        controller->onTransferStage(session, stage, processed, total);
+    }
+    // 模拟准备期间到达的零字节或非零字节进度回调
+    static void postProgress(AppController *controller, const QString &session, quint64 processed, quint64 total)
+    {
+        controller->postTransferProgress(session, processed, total);
+    }
+    // 模拟指定会话到达终态
+    static void postSaved(AppController *controller, const QString &session, quint64 total)
+    {
+        controller->postTransferTerminal(session, QStringLiteral("saved"), total, total, true, false);
     }
     // 模拟取消后的迟到终态和进度
     static void postCancelled(AppController *controller)
@@ -276,6 +308,38 @@ int main(int argc, char *argv[])
         QCoreApplication::processEvents();
         if (sender->transferBusy() || sender->transferState() != QStringLiteral("已取消")
             || !sender->transferPath().isEmpty() || sender->transferBytes() != QStringLiteral("4 / 10 字节")) result = 18;
+    }
+    if (result == 0) {
+        ControllerTransferProbe::beginPreparing(sender, QStringLiteral("staged"));
+        ControllerTransferProbe::postProgress(sender, QStringLiteral("staged"), 0, 10);
+        QCoreApplication::processEvents();
+        if (sender->transferState() != QStringLiteral("正在准备")
+            || sender->transferPhase() != QStringLiteral("preparing")
+            || sender->transferTotal() != 10) result = 26;
+        ControllerTransferProbe::applyStage(sender, QStringLiteral("staged"), 0, 4, 10);
+        if (sender->prepareProcessed() != 4 || sender->prepareRatio() != 0.4
+            || sender->transferProcessed() != 0
+            || sender->transferState() != QStringLiteral("正在准备")) result = 27;
+        ControllerTransferProbe::applyStage(sender, QStringLiteral("staged"), 1, 0, 10);
+        ControllerTransferProbe::applyStage(sender, QStringLiteral("staged"), 0, 10, 10);
+        if (sender->transferState() != QStringLiteral("正在连接")
+            || sender->transferPhase() != QStringLiteral("connecting")
+            || sender->prepareRatio() != 1.0) result = 28;
+        ControllerTransferProbe::applyStage(sender, QStringLiteral("staged"), 2, 0, 10);
+        ControllerTransferProbe::applyStage(sender, QStringLiteral("staged"), 1, 0, 10);
+        if (sender->transferState() != QStringLiteral("等待对方确认")
+            || sender->transferPhase() != QStringLiteral("waiting_confirm")) result = 29;
+        ControllerTransferProbe::applyStage(sender, QStringLiteral("other"), 0, 1, 10);
+        if (sender->transferState() != QStringLiteral("等待对方确认")) result = 30;
+        ControllerTransferProbe::postProgress(sender, QStringLiteral("staged"), 5, 10);
+        QCoreApplication::processEvents();
+        ControllerTransferProbe::applyStage(sender, QStringLiteral("staged"), 2, 0, 10);
+        if (sender->transferState() != QStringLiteral("正在发送")
+            || sender->transferPhase() != QStringLiteral("transferring")) result = 31;
+        ControllerTransferProbe::postSaved(sender, QStringLiteral("staged"), 10);
+        QCoreApplication::processEvents();
+        if (sender->transferBusy() || sender->transferState() != QStringLiteral("已完成")
+            || sender->prepareProcessed() != 0 || sender->prepareRatio() != 0.0) result = 32;
     }
     AppController::shutdown();
     if (child.process.write("q", 1) != 1 || !child.process.waitForFinished(10000)

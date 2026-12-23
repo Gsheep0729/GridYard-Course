@@ -17,6 +17,8 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <utility>
+#include <vector>
 
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "检查失败：" << __LINE__ << '\n'; return 1; } } while (false)
 
@@ -112,7 +114,16 @@ int main()
             out.write(original.data(), static_cast<std::streamsize>(original.size()));
             CHECK(out.good());
         }
-        SendSession sender{large, u"large", u"device", u"sender"};
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> hashSteps;
+        SendSession sender{large, u"large", u"device", u"sender", nullptr,
+                           [&](std::uint64_t done, std::uint64_t total) { hashSteps.emplace_back(done, total); }};
+        CHECK(hashSteps.size() >= 2);
+        CHECK(hashSteps.front().first == 0 && hashSteps.front().second == original.size());
+        CHECK(hashSteps.back().first == original.size() && hashSteps.back().second == original.size());
+        for (std::size_t i = 1; i < hashSteps.size(); ++i) {
+            CHECK(hashSteps[i].second == original.size());
+            CHECK(hashSteps[i].first >= hashSteps[i - 1].first);
+        }
         ReceiveSession receiver{sender.request(), incoming};
         sender.response(receiver.decide(true));
         CHECK(receiver.chunk(sender.nextChunk()).empty());

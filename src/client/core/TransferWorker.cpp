@@ -68,6 +68,10 @@ TransferWorkerStartup TransferWorker::initialize(std::uint16_t port, std::filesy
         if (worker) worker->execute(std::move(work));
         else work();
     });
+    _service->setStageCallback([this](const std::u16string &session, TransferService::SendStage stage,
+                                      std::uint64_t processed, std::uint64_t total) {
+        emit sendStageChanged(QString::fromStdU16String(session), static_cast<int>(stage), processed, total);
+    });
     _service->setProgressCallback([this](const std::u16string &session, std::uint64_t processed,
                                          std::uint64_t total) {
         if (_progressInterceptor) _progressInterceptor(session, processed, total);

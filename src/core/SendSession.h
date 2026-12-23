@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,9 +22,12 @@
 class SendSession {
 public:
     enum class State { WaitingResponse, Sending, WaitingReceipt, Saved, Rejected, Failed };
+    using HashProgressCallback = std::function<void(std::uint64_t processed, std::uint64_t total)>;
     // 打开普通文件并生成含摘要的请求，调用方应在后台线程执行
     SendSession(const std::filesystem::path &file, std::u16string session,
-                std::u16string senderId, std::u16string senderName, const std::atomic_bool *cancelled = nullptr);
+                std::u16string senderId, std::u16string senderName,
+                const std::atomic_bool *cancelled = nullptr,
+                HashProgressCallback onHashProgress = {});
     ~SendSession() = default;
     SendSession(const SendSession &) = delete;
     SendSession &operator=(const SendSession &) = delete;

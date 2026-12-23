@@ -150,6 +150,8 @@ void AppController::startTransfer()
     connect(_transferThread.get(), &QThread::finished, _transferWorker, &QObject::deleteLater);
     connect(_transferWorker, &TransferWorker::offerReceived, this, &AppController::onTransferOffer,
             Qt::QueuedConnection);
+    connect(_transferWorker, &TransferWorker::sendStageChanged, this, &AppController::onTransferStage,
+            Qt::QueuedConnection);
     connect(_transferWorker, &TransferWorker::progress, this, &AppController::onTransferProgress,
             Qt::QueuedConnection);
     connect(_transferWorker, &TransferWorker::terminal, this, &AppController::onTransferTerminal,
@@ -198,7 +200,10 @@ void AppController::postTransferProgress(const QString &session, quint64 process
 {
     QMetaObject::invokeMethod(this, [this, session, processed, total] {
         if (!_progress.update(session, processed, total)) return;
-        if (!_offerPending && processed > 0) _transferState = _transferDirection == tr("发送") ? tr("正在发送") : tr("正在接收");
+        if (!_offerPending && processed > 0) {
+            _transferState = _transferDirection == tr("发送") ? tr("正在发送") : tr("正在接收");
+            _sendStageRank = 3;
+        }
         emit transferChanged();
         // 接收会话的标题副行直接取任务状态，随进度一并刷新
         if (!_selectedKey.isEmpty() && !selectionIsDevice()) emit selectionChanged();
@@ -214,6 +219,9 @@ void AppController::postTransferTerminal(const QString &session, const QString &
         if (!_progress.finish(session, processed, total, saved)) return;
         _transferBusy = false;
         _offerPending = false;
+        _prepareProcessed = 0;
+        _prepareTotal = 0;
+        _sendStageRank = 0;
         _transferPath = path;
         if (saved) _transferState = tr("已完成");
         else if (rejected) _transferState = tr("已拒绝");
@@ -243,10 +251,36 @@ void AppController::onTransferOffer(quint64 generation, const QString &name, con
     _transferPath.clear();
     _transferBusy = true;
     _offerPending = true;
+    _prepareProcessed = 0;
+    _prepareTotal = 0;
+    _sendStageRank = 0;
     // 来件无法核实对应设备条目，统一归入以文件会话标识命名的临时会话
     _taskOwnerKey = receiveKey(session);
     emit transferChanged();
     if (!_selectedKey.isEmpty() && !selectionIsDevice()) emit selectionChanged();
+}
+
+// 会话 Worker 的发送准备阶段到达界面线程，按单调顺序更新提示
+void AppController::onTransferStage(const QString &session, int stage, quint64 processed, quint64 total)
+{
+    if (!_transferBusy || session != _transferSession || _transferDirection != tr("发送")) return;
+    if (stage < 0 || stage > 2 || stage < _sendStageRank) return;
+    if (total > 0 && _progress.processed() == 0) _progress.update(session, 0, total);
+    if (stage == 0) {
+        if (total > 0) _prepareTotal = total;
+        if (processed > _prepareProcessed) _prepareProcessed = processed;
+        _transferState = tr("正在准备");
+    } else if (stage == 1) {
+        if (total > 0) {
+            _prepareTotal = total;
+            _prepareProcessed = total;
+        }
+        _transferState = tr("正在连接");
+    } else {
+        _transferState = tr("等待对方确认");
+    }
+    _sendStageRank = stage;
+    emit transferChanged();
 }
 
 // 会话 Worker 的字节进度转给界面
@@ -269,6 +303,9 @@ void AppController::applySendAdmission(bool accepted, const QString &message)
     if (!accepted) {
         _sendError = message;
         _transferBusy = false;
+        _prepareProcessed = 0;
+        _prepareTotal = 0;
+        _sendStageRank = 0;
         _transferState = tr("传输失败");
         emit transferChanged();
     }
@@ -1178,12 +1215,21 @@ double AppController::transferRatio() const { return _progress.ratio(); }
 quint64 AppController::transferProcessed() const { return _progress.processed(); }
 // 声明总字节数，供卡片按统一格式显示
 quint64 AppController::transferTotal() const { return _progress.total(); }
+// 发送前已校验字节数
+quint64 AppController::prepareProcessed() const { return _prepareProcessed; }
+// 发送前校验进度比例
+double AppController::prepareRatio() const
+{
+    return _prepareTotal == 0 ? 0.0 : std::min(1.0, double(_prepareProcessed) / double(_prepareTotal));
+}
 // 返回发送输入错误
 QString AppController::sendError() const { return _sendError; }
 
 // 把本地化状态词归入稳定阶段标识，供任务卡按统一配色取色
 QString AppController::transferPhase() const
 {
+    if (_transferState == tr("正在准备")) return QStringLiteral("preparing");
+    if (_transferState == tr("正在连接")) return QStringLiteral("connecting");
     if (_transferState == tr("等待对方确认") || _transferState == tr("等待确认")) return QStringLiteral("waiting_confirm");
     if (_transferState == tr("正在发送") || _transferState == tr("正在接收")) return QStringLiteral("transferring");
     if (_transferState == tr("已完成")) return QStringLiteral("completed");
@@ -1251,7 +1297,11 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
     _transferSession = QString::fromStdU16String(session);
     _transferPeer = address.trimmed();
     _transferDirection = tr("发送");
-    _transferState = tr("等待对方确认");
+    // 摘要计算与建连尚未完成，先进入准备态，待请求真正发出后再转等待对方确认
+    _transferState = tr("正在准备");
+    _prepareProcessed = 0;
+    _prepareTotal = 0;
+    _sendStageRank = 0;
     _transferPath.clear();
     _offerSize.clear();
     _transferBusy = true;

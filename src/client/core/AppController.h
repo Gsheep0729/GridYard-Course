@@ -90,6 +90,8 @@ private:
     Q_PROPERTY(int listenPort READ listenPort NOTIFY listenPortChanged)
     Q_PROPERTY(quint64 transferProcessed READ transferProcessed NOTIFY transferChanged)
     Q_PROPERTY(quint64 transferTotal READ transferTotal NOTIFY transferChanged)
+    Q_PROPERTY(quint64 prepareProcessed READ prepareProcessed NOTIFY transferChanged)
+    Q_PROPERTY(double prepareRatio READ prepareRatio NOTIFY transferChanged)
 
 public:
     virtual ~AppController() override;
@@ -229,6 +231,10 @@ public:
     quint64 transferProcessed() const;
     // 返回声明总字节数
     quint64 transferTotal() const;
+    // 返回发送前已校验字节数
+    quint64 prepareProcessed() const;
+    // 返回发送前校验进度比例
+    double prepareRatio() const;
     // 返回本实例的监听端口
     int listenPort() const;
     // 返回最近一次发送输入错误
@@ -327,6 +333,8 @@ private:
     // 新的接收请求到达界面线程
     void onTransferOffer(quint64 generation, const QString &name, const QString &sender,
                          const QString &session, quint64 size);
+    // 会话 Worker 的发送准备阶段到达界面线程
+    void onTransferStage(const QString &session, int stage, quint64 processed, quint64 total);
     // 会话 Worker 的字节进度到达界面线程
     void onTransferProgress(const QString &session, quint64 processed, quint64 total);
     // 会话 Worker 的任务终态到达界面线程
@@ -383,6 +391,9 @@ private:
     QString _sendError;  // 发送入口的输入提示
     bool _transferBusy{false};  // 本端任务是否在途
     bool _offerPending{false};  // 是否等待接收确认
+    quint64 _prepareProcessed{0};  // 发送前已校验字节数
+    quint64 _prepareTotal{0};  // 发送前文件总字节数
+    int _sendStageRank{0};  // 发送阶段序号：0 准备、1 连接、2 等待确认、3 传输中
     QVariantList _devices;  // 运行内手动添加的设备条目
     QVariantList _localInstances;  // 注册表同步的本机实例条目
     QVariantList _instanceList;  // 实例管理弹窗的数据快照

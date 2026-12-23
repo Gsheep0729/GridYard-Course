@@ -48,6 +48,7 @@ struct TransferService::Impl {
     TerminalCallback terminalCallback;  // 即时终态通知
     HistoryCallback historyCallback;  // 大小确定后的历史通知
     ProgressCallback progressCallback;  // 字节进度通知
+    StageCallback stageCallback;  // 发送准备阶段通知
     ReceiptSender receiptSender;  // 回执发送策略
     OpenDispatcher openDispatcher;  // 连接打开通知派发策略
     Terminal terminal;  // 当前会话的历史元数据
@@ -221,6 +222,7 @@ struct TransferService::Impl {
         state->size = size;
         if (sizeState == state && busy && terminal.outgoing && size) {
             terminal.size = *size;
+            if (!sending && stageCallback) stageCallback(terminal.session, SendStage::Preparing, 0, *size);
             if (progressCallback) progressCallback(terminal.session, 0, *size);
         }
         if (state->pending) {
@@ -310,6 +312,7 @@ struct TransferService::Impl {
             }
             active = id;
             if (!write(id, requestType, sending->request())) finish(Result::Failed, {});
+            else if (stageCallback) stageCallback(terminal.session, SendStage::WaitingConfirm, 0, terminal.size);
         }
     }
 
@@ -598,6 +601,7 @@ void TransferService::shutdownSession()
     if (_impl->receiving) _impl->receiving->disconnected();
     if (_impl->busy) _impl->finish(Result::Failed, {});
     _impl->terminalCallback = {};
+    _impl->stageCallback = {};
     _impl->sending.reset();
     _impl->receiving.reset();
     _impl->peers.clear();
@@ -682,7 +686,15 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
             impl->post([impl, sizeState, size, ec] {
                 impl->completeSize(sizeState, ec ? std::nullopt : std::optional<std::uint64_t>{size});
             });
-            auto prepared = std::make_shared<SendSession>(file, session, senderId, senderName, cancelled.get());
+            auto onHashProgress = [impl, session, generation](std::uint64_t hashed, std::uint64_t total) {
+                impl->post([impl, session, generation, hashed, total] {
+                    if (impl->stopping.load() || !impl->busy || impl->generation != generation
+                        || impl->terminal.session != session || !impl->terminal.outgoing || impl->sending) return;
+                    if (impl->stageCallback) impl->stageCallback(session, SendStage::Preparing, hashed, total);
+                });
+            };
+            auto prepared = std::make_shared<SendSession>(file, session, senderId, senderName, cancelled.get(),
+                                                          std::move(onHashProgress));
             impl->post([impl, address, port, session, generation, prepared = std::move(prepared)] {
                 if (impl->stopping.load() || !impl->busy || impl->generation != generation
                     || impl->terminal.session != session || !impl->terminal.outgoing) return;
@@ -694,6 +706,7 @@ bool TransferService::send(const std::string &address, std::uint16_t port, const
                 impl->terminal.size = prepared->size();
                 impl->sizeState->resolved = true;
                 impl->sizeState->size = prepared->size();
+                if (impl->stageCallback) impl->stageCallback(session, SendStage::Connecting, 0, impl->terminal.size);
                 if (impl->progressCallback) impl->progressCallback(session, 0, impl->terminal.size);
                 impl->sending = std::move(prepared);
                 impl->listener.connectToHost(address, port, [impl, session, generation](const std::string &error) {
@@ -748,6 +761,14 @@ void TransferService::setProgressCallback(ProgressCallback callback)
 {
     _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
         impl->progressCallback = std::move(callback);
+    });
+}
+
+// 在归属线程更新发送准备阶段通知入口
+void TransferService::setStageCallback(StageCallback callback)
+{
+    _impl->call([impl = _impl.get(), callback = std::move(callback)]() mutable {
+        impl->stageCallback = std::move(callback);
     });
 }
 

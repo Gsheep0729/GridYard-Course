@@ -21,7 +21,7 @@ Frame {
 
     required property string taskType     // send 或 receive
     required property string taskName
-    required property string phase        // waiting_confirm/transferring/completed/failed/rejected/cancelled
+    required property string phase        // preparing/connecting/waiting_confirm/transferring/completed/failed/rejected/cancelled
     required property string statusText
     required property string peerName
     required property string sessionId
@@ -30,6 +30,8 @@ Frame {
     required property double totalBytes
     required property bool canCancel
     required property bool offerPending
+    property double prepareProcessed: 0
+    property double prepareRatio: 0
 
     signal cancelRequested()
     signal confirmRequested()
@@ -42,15 +44,19 @@ Frame {
     readonly property color kFailedBgColor: Style.Color.errorSoft
     readonly property int kColorDuration: Style.Motion.base
     readonly property int kProgressDuration: Style.Motion.slow
+    readonly property bool isPreparing: phase === "preparing"
+    readonly property bool isConnecting: phase === "connecting"
     readonly property bool isFinished: phase === "completed" || phase === "failed"
                                        || phase === "rejected" || phase === "cancelled"
 
     implicitHeight: contentColumn.implicitHeight + Style.Space.md * 2
     Layout.preferredHeight: implicitHeight
 
-    // 阶段色：等待用警告色，在途用主色，完成用成功色，失败族用错误色
+    // 阶段色：准备与连接用主色，等待用警告色，在途用主色，完成用成功色，失败族用错误色
     function statusColor(): color {
         switch (phase) {
+        case "preparing":
+        case "connecting":      return kRunningColor
         case "waiting_confirm": return kWaitingColor
         case "transferring":    return kRunningColor
         case "completed":       return kSuccessColor
@@ -86,6 +92,8 @@ Frame {
         case "failed":
         case "rejected":
         case "cancelled":    return Style.Color.statusErrBgCard
+        case "preparing":
+        case "connecting":
         case "transferring": return Style.Color.primarySoft
         default:             return Style.Color.statusWarnBg
         }
@@ -98,6 +106,8 @@ Frame {
         case "failed":
         case "rejected":
         case "cancelled":    return Style.Color.statusErrFg
+        case "preparing":
+        case "connecting":
         case "transferring": return Style.Color.primaryStrong
         default:             return Style.Color.statusWarnFg
         }
@@ -211,47 +221,62 @@ Frame {
             }
         }
 
-        // 第三行：进度条只在传输中或完成时出现，完成时固定 100%
+        // 第三行：准备阶段展示摘要校验进度，连接阶段用不定态动画，传输中与完成态展示发送进度
         ProgressBar {
             objectName: "transferProgressBar"
             from: 0
             to: 100
-            value: taskCard.progress
+            value: taskCard.isPreparing ? Math.round(taskCard.prepareRatio * 100) : taskCard.progress
+            indeterminate: taskCard.isConnecting || (taskCard.isPreparing && taskCard.totalBytes <= 0)
             // 进度条强调色取配色主色，避免控件样式的默认强调色介入
             Material.accent: Style.Color.primary
             Layout.fillWidth: true
-            visible: taskCard.phase === "transferring" || taskCard.phase === "completed"
+            visible: taskCard.isPreparing || taskCard.isConnecting
+                     || taskCard.phase === "transferring" || taskCard.phase === "completed"
 
             Behavior on value {
+                enabled: taskCard.isPreparing || taskCard.phase === "transferring"
                 SmoothedAnimation {
                     duration: taskCard.kProgressDuration
                 }
             }
         }
 
-        // 第四行：字节数、百分比、去确认与取消
+        // 第四行：阶段提示/字节数、百分比、去确认与取消
         RowLayout {
             Layout.fillWidth: true
             spacing: Style.Space.sm
 
             Label {
                 objectName: "transferBytesLabel"
-                text: FormatUtils.formatBytes(taskCard.bytesTransferred) + " / "
-                      + FormatUtils.formatBytes(taskCard.totalBytes)
+                text: taskCard.isPreparing
+                      ? (taskCard.totalBytes > 0
+                         ? qsTr("正在校验 · %1 / %2").arg(FormatUtils.formatBytes(taskCard.prepareProcessed))
+                                                     .arg(FormatUtils.formatBytes(taskCard.totalBytes))
+                         : qsTr("正在读取文件信息…"))
+                      : taskCard.isConnecting
+                        ? qsTr("正在连接对端…")
+                        : taskCard.phase === "waiting_confirm" && taskCard.taskType === "send"
+                          ? qsTr("请求已发出，等待确认…")
+                          : FormatUtils.formatBytes(taskCard.bytesTransferred) + " / "
+                            + FormatUtils.formatBytes(taskCard.totalBytes)
                 font.pixelSize: 12
                 color: Style.Color.textSecondary
-                visible: taskCard.phase === "transferring" || taskCard.isFinished
+                elide: Text.ElideRight
+                visible: taskCard.isPreparing || taskCard.isConnecting
+                         || (taskCard.phase === "waiting_confirm" && taskCard.taskType === "send")
+                         || taskCard.phase === "transferring" || taskCard.isFinished
             }
 
             Item { Layout.fillWidth: true }
 
             Label {
                 objectName: "transferPercentLabel"
-                text: taskCard.progress + "%"
+                text: (taskCard.isPreparing ? Math.round(taskCard.prepareRatio * 100) : taskCard.progress) + "%"
                 font.pixelSize: 12
                 font.bold: true
                 color: taskCard.kRunningColor
-                visible: taskCard.phase === "transferring"
+                visible: (taskCard.isPreparing && taskCard.totalBytes > 0) || taskCard.phase === "transferring"
             }
 
             Button {
