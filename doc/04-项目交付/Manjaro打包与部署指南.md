@@ -107,7 +107,7 @@ ldd "$(command -v appGridYard)" | grep Qt6
 
 预期结果：
 
-1. `command -v appGridYard` 返回 `/usr/bin/appGridYard`（方式一）或 `/usr/local/bin/appGridYard`（方式二）。
+1. `command -v appGridYard` 返回 `/usr/bin/appGridYard`（方式一）或 `/usr/local/bin/appGridYard`（方式二）；Manjaro 的 `/usr/sbin` 为 `/usr/bin` 的符号链接，显示 `/usr/sbin/appGridYard` 亦属正常。
 2. `appGridYard --version` 输出 `GridYard 1.2.0` 且退出码为 `0`（在无显示服务的 TTY 中同样可用）。
 3. `ldd` 显示 `libQt6*.so.6` 均指向系统 `/usr/lib/`，不依赖开发机私有路径。
 4. 在桌面应用菜单中搜索 **GridYard**，能够看到应用图标并正常启动窗口（标题含 `GridYard v1.2.0`）。
