@@ -241,6 +241,7 @@ int main(int argc, char *argv[])
     // 先清过期条目再登记自身，顺序反了会把自己的条目当过期清掉
     InstanceRegistry registry;
     registry.pruneExpired();
+    QGuiApplication::setDesktopFileName(QStringLiteral("gridyard"));
     QGuiApplication::setWindowIcon(QIcon(":/qt/qml/cqnu/gridyard/client/icons/gridyard.png"));
 
     AppController *controller = AppController::singleton();

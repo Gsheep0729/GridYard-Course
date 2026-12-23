@@ -487,8 +487,7 @@ Dialog {
         id: folderPicker
         objectName: "receiveFolderPicker"
         title: qsTr("选择接收路径")
-        // 沿用课程既有做法：自绘选择器不依赖桌面环境的原生对话框
-        options: FolderDialog.DontUseNativeDialog
+        // 使用系统原生目录对话框，在支持桌面门户或 GTK 的环境下自动对接
         currentFolder: AppController.settingsDraftFolder
         onAccepted: {
             AppController.setSettingsDraftFolder(selectedFolder)

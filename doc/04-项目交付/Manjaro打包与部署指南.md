@@ -48,8 +48,9 @@ Linux 默认临时端口范围（`cat /proc/sys/net/ipv4/ip_local_port_range`）
 | :--- | :--- |
 | `/usr/bin/appGridYard` | 可执行程序 |
 | `/usr/share/applications/gridyard.desktop` | 桌面环境应用菜单启动器 |
-| `/usr/share/icons/hicolor/256x256/apps/gridyard.png` | 应用图标（位图） |
+| `/usr/share/icons/hicolor/{16..256}x{16..256}/apps/gridyard.png` | 应用图标（多尺寸位图：16/24/32/48/64/128/256） |
 | `/usr/share/icons/hicolor/scalable/apps/gridyard.svg` | 应用图标（矢量） |
+| `/usr/share/icons/hicolor/symbolic/apps/gridyard-symbolic.svg` | 应用图标（顶部栏单色符号） |
 | `/usr/share/licenses/gridyard/LICENSE` | 项目许可证 |
 | `/usr/share/licenses/gridyard/BOOST_LICENSE_1_0.txt` | Boost.Asio 许可证 |
 
@@ -138,8 +139,9 @@ sudo firewall-cmd --add-port=35100/tcp --add-port=35110-35190/tcp
 ```bash
 sudo rm -f /usr/local/bin/appGridYard \
     /usr/local/share/applications/gridyard.desktop \
-    /usr/local/share/icons/hicolor/256x256/apps/gridyard.png \
-    /usr/local/share/icons/hicolor/scalable/apps/gridyard.svg
+    /usr/local/share/icons/hicolor/{16x16,24x24,32x32,48x48,64x64,128x128,256x256}/apps/gridyard.png \
+    /usr/local/share/icons/hicolor/scalable/apps/gridyard.svg \
+    /usr/local/share/icons/hicolor/symbolic/apps/gridyard-symbolic.svg
 sudo rm -rf /usr/local/share/licenses/gridyard
 sudo update-desktop-database /usr/local/share/applications 2>/dev/null || true
 ```

@@ -147,8 +147,7 @@ ApplicationWindow {
         id: filePicker
         objectName: "filePicker"
         title: qsTr("选择要发送的文件")
-        // 沿用课程既有做法：自绘选择器不依赖桌面环境的原生对话框
-        options: FileDialog.DontUseNativeDialog
+        // 使用系统原生文件对话框，在支持桌面门户或 GTK 的环境下自动对接
         fileMode: FileDialog.OpenFile
         onAccepted: {
             const error = AppController.setPendingFile(selectedFile)

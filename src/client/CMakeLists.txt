@@ -109,9 +109,17 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/gridyard.desktop
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/icons/gridyard.png
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
 )
+foreach(GRIDYARD_ICON_SIZE 16 24 32 48 64 128)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/icons/hicolor/${GRIDYARD_ICON_SIZE}x${GRIDYARD_ICON_SIZE}/apps/gridyard.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${GRIDYARD_ICON_SIZE}x${GRIDYARD_ICON_SIZE}/apps
+    )
+endforeach()
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/icons/gridyard-light.svg
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
     RENAME gridyard.svg
+)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/icons/gridyard-symbolic.svg
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/symbolic/apps
 )
 install(FILES ${CMAKE_SOURCE_DIR}/../LICENSE
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/gridyard
