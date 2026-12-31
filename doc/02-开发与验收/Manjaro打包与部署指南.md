@@ -4,7 +4,7 @@
 
 ## 一、确认来源与环境
 
-[PKGBUILD](../../src/scripts/PKGBUILD)按 `pkgver` 取课程仓对应的 `vX.Y.Z` 标签。发布流水线在版本标签上执行检查、串行测试和制包，并把 `.pkg.tar.zst` 上传到 GitHub Release。本地未提交的内容不会随 Git 来源进入包内。先在仓库根目录查看当前提交、源码差异、远端分支与标签指向。
+[PKGBUILD](https://github.com/Gsheep0729/GridYard-Course/blob/release/src/scripts/PKGBUILD)按 `pkgver` 取课程仓对应的 `vX.Y.Z` 标签。发布流水线在版本标签上执行检查、串行测试和制包，并把 `.pkg.tar.zst` 上传到 GitHub Release。本地未提交的内容不会随 Git 来源进入包内。先在仓库根目录查看当前提交、源码差异、远端分支与标签指向。
 
 ```bash
 git log -1 --oneline
@@ -61,7 +61,7 @@ source=("GridYard-Course::git+file:///绝对路径/课程仓库#commit=完整提
 
 默认 `makepkg -si` 指定 `gcc` 和 `g++`。改用 Clang 时，在另一空打包目录复用核对好的脚本，以 `GRIDYARD_COMPILER=clang makepkg -si` 替换最后一行。两种配置分别在 `build-gcc` 和 `build-clang` 中构建，均开启 `BUILD_TESTING`。`check()` 取消并行测试变量，按顺序执行 CTest。Linux + GNU 应注册 38 项，Clang 注册 37 项，差别是依赖 GNU 链接包装的历史顺序测试。
 
-`package()` 通过 `DESTDIR` 调用 CMake 安装规则。正常包内包括可执行程序、[桌面入口](../../src/client/gridyard.desktop)、7 个尺寸的 PNG、可缩放和单色 SVG 各一份、两份许可，共 13 个文件。
+`package()` 通过 `DESTDIR` 调用 CMake 安装规则。正常包内包括可执行程序、[桌面入口](https://github.com/Gsheep0729/GridYard-Course/blob/release/src/client/gridyard.desktop)、7 个尺寸的 PNG、可缩放和单色 SVG 各一份、两份许可，共 13 个文件。
 
 ## 四、GitHub 标签流水线
 
@@ -94,7 +94,7 @@ ctest --test-dir "$build" --no-tests=error --output-on-failure
 
 若选 Clang，将最后两个编译器参数换成 `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`。若使用独立 Qt，在配置命令中另加 `-DCMAKE_PREFIX_PATH=/opt/QT/6.11.1/gcc_64 -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON`，前缀按实际位置修改。前一个参数用于配置时查找 Qt，后一个用于保留安装程序需要的运行库路径。
 
-测试通过后再安装。安装规则见 [client/CMakeLists.txt](../../src/client/CMakeLists.txt)。
+测试通过后再安装。安装规则见 [client/CMakeLists.txt](https://github.com/Gsheep0729/GridYard-Course/blob/release/src/client/CMakeLists.txt)。
 
 ```bash
 sudo cmake --install "$build"
