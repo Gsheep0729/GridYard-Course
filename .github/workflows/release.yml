@@ -39,6 +39,7 @@ jobs:
             --env QT_QUICK_BACKEND=software \
             --env CTEST_PARALLEL_LEVEL=1 \
             --volume "$GITHUB_WORKSPACE:/workspace" \
+            --volume "$GITHUB_WORKSPACE/dist:/out" \
             --workdir /workspace \
             archlinux:base-devel \
             bash -Eeuo pipefail -s <<'ARCH_SCRIPT'
@@ -64,7 +65,8 @@ jobs:
           (cd third_party/asio && sha256sum --check --quiet SHA256SUMS)
 
           useradd --create-home --uid 1000 builder
-          install -d -o builder -g builder /workspace/dist /workspace/ci-pkg /home/builder
+          install -d -o builder -g builder /workspace/ci-pkg /home/builder /out
+          chmod a+rwx /out
           git -c safe.directory=/workspace archive --format=tar --prefix=GridYard-Course/ HEAD | gzip -n > /workspace/ci-pkg/GridYard-Course.tar.gz
           archive_sha=$(sha256sum /workspace/ci-pkg/GridYard-Course.tar.gz | cut -d ' ' -f 1)
           cp src/scripts/PKGBUILD /workspace/ci-pkg/PKGBUILD
@@ -78,18 +80,18 @@ jobs:
             HOME=/home/builder \
             GRIDYARD_COMPILER=gcc \
             bash -c 'cd /workspace/ci-pkg && exec timeout --signal=TERM 25m makepkg --check --noconfirm --nodeps' \
-            2>&1 | tee /workspace/dist/makepkg.log
+            2>&1 | tee /out/makepkg.log
 
-          grep -Eq '100% tests passed, 0 tests failed out of [0-9]+' /workspace/dist/makepkg.log
+          grep -Eq '100% tests passed, 0 tests failed out of [0-9]+' /out/makepkg.log
           mapfile -t packages < <(find /workspace/ci-pkg -maxdepth 2 -type f -name 'gridyard-*.pkg.tar.zst' -print)
           [[ "${#packages[@]}" -eq 1 ]] || {
             printf 'Expected one package, found %s\\n' "${#packages[@]}" >&2
             exit 1
           }
-          cp -p "${packages[0]}" /workspace/dist/
-          sha256sum /workspace/dist/*.pkg.tar.zst > /workspace/dist/package.sha256
-          pacman -Qip "${packages[0]}" > /workspace/dist/package-info.txt
-          chmod -R a+rX /workspace/dist
+          cp -p "${packages[0]}" /out/
+          sha256sum /out/*.pkg.tar.zst > /out/package.sha256
+          pacman -Qip "${packages[0]}" > /out/package-info.txt
+          chmod -R a+rX /out
           ARCH_SCRIPT
 
       - name: Publish GitHub Release
