@@ -89,7 +89,14 @@ jobs:
           cp -p "${packages[0]}" /workspace/dist/
           sha256sum /workspace/dist/*.pkg.tar.zst > /workspace/dist/package.sha256
           pacman -Qip "${packages[0]}" > /workspace/dist/package-info.txt
+          chmod -R a+rX /workspace/dist
           ARCH_SCRIPT
+
+      - name: Inspect package output
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ls -la dist
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
