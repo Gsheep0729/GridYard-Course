@@ -4,7 +4,7 @@
 校验范围是课程版的三段数字版本：src/CMakeLists.txt 的 project VERSION 为
 权威来源，src/client/main.cpp 的应用版本、README.md 的项目版本行和
 src/scripts/PKGBUILD 的 pkgver 三处必须与之一致；根目录 CHANGELOG.md 必须
-存在同版本条目。
+以该版本作为首条更新记录。
 
 源码文件头的 @version 只表明该文件编写时的版本，升版时不要求改写，因此脚本
 不扫描文件头，也不据此判断失败。
@@ -24,7 +24,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 # 三段数字版本，拒绝两位段、预发布后缀与构建元数据
 VERSION_PATTERN = r"\d+\.\d+\.\d+"
 
-RE_PROJECT = re.compile(rf"project\(\s*GridYard\s+VERSION\s+({VERSION_PATTERN})\b")
+RE_PROJECT = re.compile(rf"project\(\s*GridYard\s+VERSION\s+({VERSION_PATTERN})(?=\s|\))")
 RE_APP_VERSION = re.compile(rf'setApplicationVersion\(\s*"({VERSION_PATTERN})"\s*\)')
 RE_README_VERSION = re.compile(rf"\|\s*项目版本\s*\|\s*v({VERSION_PATTERN})\s*\|")
 RE_PKGBUILD_VERSION = re.compile(rf"^pkgver=({VERSION_PATTERN})\s*$", re.MULTILINE)
@@ -49,8 +49,8 @@ def single_match(path: Path, pattern: re.Pattern, label: str, errors: list) -> s
     if not found:
         errors.append(f"{path}: 未找到{label}（应为三段数字版本）")
         return ""
-    if len(set(found)) > 1:
-        errors.append(f"{path}: {label}出现多个不同取值 {sorted(set(found))}")
+    if len(found) > 1:
+        errors.append(f"{path}: {label}重复出现 {len(found)} 次")
         return ""
     return found[0]
 
@@ -77,8 +77,13 @@ def collect(root: Path, errors: list) -> str:
     changelog_text = read_text(changelog_path)
     if not changelog_text:
         errors.append(f"{changelog_path}: 更新日志缺失或为空")
-    elif authoritative and authoritative not in RE_CHANGELOG_ENTRY.findall(changelog_text):
-        errors.append(f"{changelog_path}: 缺少版本 {authoritative} 的条目（格式 ## [vX.Y.Z] - YYYY-MM-DD）")
+    elif authoritative:
+        headings = re.findall(r"^##[ \t]+.*$", changelog_text, re.MULTILINE)
+        first = RE_CHANGELOG_ENTRY.fullmatch(headings[0]) if headings else None
+        if not first or first.group(1) != authoritative:
+            errors.append(f"{changelog_path}: 首条应为 ## [v{authoritative}] - YYYY-MM-DD")
+        elif RE_CHANGELOG_ENTRY.findall(changelog_text).count(authoritative) > 1:
+            errors.append(f"{changelog_path}: 版本 {authoritative} 重复出现")
 
     return authoritative
 

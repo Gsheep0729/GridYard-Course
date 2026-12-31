@@ -90,6 +90,8 @@ private slots:
     void driftingDeclarationFails();
     // 缺少对应日志条目即失败
     void missingChangelogEntryFails();
+    // 重复声明或更新日志首条版本不一致都必须失败
+    void duplicateOrStaleVersionFails();
     // 非三段数字版本不被接受
     void malformedVersionFails();
 };
@@ -134,6 +136,26 @@ void VersionScriptTest::missingChangelogEntryFails()
     QString output;
     QCOMPARE(runScript(sandbox.path(), &output), 1);
     QVERIFY(output.contains(QStringLiteral("CHANGELOG.md")));
+}
+
+// 防止仅靠旧条目或两处相同的声明通过检查
+void VersionScriptTest::duplicateOrStaleVersionFails()
+{
+    QTemporaryDir sandbox;
+    QVERIFY(sandbox.isValid());
+    const QString version = QStringLiteral("0.1.0");
+    QVERIFY(writeFixture(sandbox.path(), version, version, version, version, version));
+    QFile readme{sandbox.filePath(QStringLiteral("README.md"))};
+    QVERIFY(readme.open(QIODevice::WriteOnly | QIODevice::Append));
+    QVERIFY(readme.write("| 项目版本 | v0.1.0 |\n") > 0);
+    readme.close();
+    QCOMPARE(runScript(sandbox.path()), 1);
+    QVERIFY(writeFixture(sandbox.path(), version, version, version, version, version));
+    QFile changelog{sandbox.filePath(QStringLiteral("CHANGELOG.md"))};
+    QVERIFY(changelog.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(changelog.write("## [v0.1.1] - 2026-11-26\n## [v0.1.0] - 2026-11-24\n") > 0);
+    changelog.close();
+    QCOMPARE(runScript(sandbox.path()), 1);
 }
 
 // 非三段数字版本不被接受

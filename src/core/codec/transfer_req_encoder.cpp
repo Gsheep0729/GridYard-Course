@@ -17,6 +17,8 @@
 
 #include "core/codec/json_writer_detail.h"
 
+#include <utility>
+
 namespace gy::core {
 
 // 编码十键 DTO 为紧凑 JSON；资源异常内部捕获转显式错误，不抛入调用方

@@ -27,10 +27,16 @@
 
 #include <sqlite3.h>
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 
 class ControllerTransferProbe {
@@ -143,7 +149,7 @@ int receive(QGuiApplication &application, const QString &directory, bool failRec
     QObject::connect(controller, &AppController::transferChanged, &application, [&] {
         if (controller->offerPending()) {
             ++offers;
-            controller->decideOffer(offers != 4);
+            controller->decideOffer(offers != 4, controller->currentOfferGeneration());
         } else if (failReceipt && !controller->transferBusy() && offers > 0) {
             std::cout << (controller->transferState() == QStringLiteral("已完成")
                           && controller->transferPath() == directory + QStringLiteral("/sample.bin")

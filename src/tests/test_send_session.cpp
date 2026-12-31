@@ -11,6 +11,7 @@
 #include "ReceiveSession.h"
 #include "SendSession.h"
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>

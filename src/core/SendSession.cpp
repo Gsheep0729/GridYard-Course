@@ -132,8 +132,8 @@ std::vector<std::uint8_t> SendSession::nextChunk()
     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(_size - _offset, kBufferSize));
     const bool last = _offset + count == _size;
     const auto header = gy::core::DataChunkHeaderCodec::encode({0, _offset, static_cast<std::uint32_t>(count), last ? 1u : 0u});
-    std::vector<std::uint8_t> result(header.begin(), header.end());
-    result.resize(header.size() + count);
+    std::vector<std::uint8_t> result(header.size() + count);
+    std::copy(header.begin(), header.end(), result.begin());
     if (count != 0) {
         _file.read(reinterpret_cast<char *>(result.data() + header.size()), static_cast<std::streamsize>(count));
         if (_file.gcount() != static_cast<std::streamsize>(count)) {

@@ -12,6 +12,8 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QIcon>
@@ -27,6 +29,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "core/AppController.h"
 #include "storage/InstanceConfig.h"
@@ -185,9 +188,7 @@ int main(int argc, char *argv[])
     QGuiApplication app{argc, argv};
     // 控件统一走 Material 外观，按钮、输入框和进度条与界面其他部分同一形制
     QQuickStyle::setStyle(QStringLiteral("Material"));
-    const InstanceConfig paths{0};
-    const auto lockRoot = QString::fromStdString(paths.databasePath().parent_path().parent_path().string())
-                          + QStringLiteral("/instance-locks");
+    const auto lockRoot = QString::fromStdString(InstanceConfig::lockDirectory().string());
     if (!QDir{}.mkpath(lockRoot)) {
         reportLaunch(launchReport, "error\n");
         std::fprintf(stderr, "无法创建实例锁目录\n");
@@ -205,9 +206,11 @@ int main(int argc, char *argv[])
             // 普通实例等到旧进程退出释放 0 号锁，总时限 5 秒
             QElapsedTimer retry;
             retry.start();
-            while (!locked && retry.elapsed() < 5000) {
-                locked = lock->tryLock(250);
-                if (!locked && lock->error() != QLockFile::LockFailedError) break;
+            QEventLoop wait;
+            while (!locked && retry.elapsed() < 5000 && lock->error() == QLockFile::LockFailedError) {
+                QTimer::singleShot(50, &wait, &QEventLoop::quit);
+                wait.exec();
+                locked = lock->tryLock(0);
             }
         }
         if (locked) {

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace gy::core {
@@ -38,13 +39,13 @@ enum class JsonType {
 
 // JSON 值模型：对象键值对按解析序存储，重复键覆写原位（查找取最后值）
 struct JsonValue {
-    JsonType type = JsonType::Null;
-    bool b = false;
-    std::int64_t i = 0;
-    double d = 0.0;
-    std::u16string s;
-    std::vector<JsonValue> arr;
-    std::vector<std::pair<std::u16string, JsonValue>> obj;
+    JsonType type = JsonType::Null;  // 区分空值和未定义的成员
+    bool b = false;  // 仅布尔值读此项
+    std::int64_t i = 0;  // 整数不经浮点转换，保留字节数精度
+    double d = 0.0;  // 容纳带小数或指数的数字
+    std::u16string s;  // 保留转义中的 UTF-16 码元
+    std::vector<JsonValue> arr;  // 按输入顺序保留数组元素
+    std::vector<std::pair<std::u16string, JsonValue>> obj;  // 重复键原位替换
 
     // 对象成员用递归键值容器保存自身，析构若在类内生成会遭遇尚未完整的键值对类型，
     // 故析构在类外定义；拷贝与移动显式默认，保留搬移语义以免整棵子树被深拷贝。
@@ -60,6 +61,7 @@ struct JsonValue {
     // 数值型判定：整数字面量与浮点字面量同为数值型
     bool isNumber() const { return type == JsonType::Int64 || type == JsonType::Double; }
 
+    // 缺键返回空指针，以便与显式写入的空值区分
     const JsonValue *find(std::u16string_view key) const
     {
         for (const auto &entry : obj) {

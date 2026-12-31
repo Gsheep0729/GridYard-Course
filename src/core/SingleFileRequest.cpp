@@ -13,6 +13,8 @@
 #include "codec/json_value_core.h"
 #include "codec/transfer_req_parser.h"
 
+#include <string>
+
 namespace {
 // 必须存在且不能包含文件系统或界面无法表达的空字符
 bool validText(const gy::core::JsonValue *value)

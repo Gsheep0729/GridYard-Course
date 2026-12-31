@@ -9,22 +9,36 @@ url="https://github.com/Gsheep0729/GridYard-Course"
 license=('custom')
 depends=('qt6-base' 'qt6-declarative' 'hicolor-icon-theme')
 makedepends=('cmake' 'ninja' 'gcc' 'git')
-# 正式发布时把 branch=main 替换为指向最终验收提交的标签（例如 #tag=v1.2.0）
-source=("git+${url}.git#branch=main")
+# 默认使用 GCC，GRIDYARD_COMPILER=clang makepkg 可改用 Clang。
+_compiler=${GRIDYARD_COMPILER:-gcc}
+if [[ $_compiler == clang ]]; then
+    makedepends+=('clang')
+fi
+_builddir="build-$_compiler"
+# 固定到最终验收标签，确保打包来源可复现。
+source=("git+${url}.git#tag=v1.2.0")
 sha256sums=('SKIP')
 
 build() {
-    cmake -S "$srcdir/GridYard-Course/src" -B build -G Ninja \
+    local cc cxx
+    case $_compiler in
+        gcc) cc=gcc; cxx=g++ ;;
+        clang) cc=clang; cxx=clang++ ;;
+        *) printf 'GRIDYARD_COMPILER 仅支持 gcc 或 clang\n' >&2; return 1 ;;
+    esac
+    cmake -S "$srcdir/GridYard-Course/src" -B "$_builddir" -G Ninja \
+        -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
+        -DBUILD_TESTING=ON \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr
-    cmake --build build
+    cmake --build "$_builddir"
 }
 
 check() {
     unset CTEST_PARALLEL_LEVEL
-    ctest --test-dir build --no-tests=error --output-on-failure
+    ctest --test-dir "$_builddir" --no-tests=error --output-on-failure
 }
 
 package() {
-    DESTDIR="$pkgdir" cmake --install build
+    DESTDIR="$pkgdir" cmake --install "$_builddir"
 }

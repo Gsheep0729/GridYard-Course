@@ -74,6 +74,12 @@ add_library(gridyard_network STATIC
 target_compile_features(gridyard_network PUBLIC cxx_std_23)
 target_include_directories(gridyard_network PUBLIC ${CMAKE_SOURCE_DIR}/shared/net)
 target_include_directories(gridyard_network SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/../third_party/asio/include)
+# 随仓的 Boost 头文件只带 GCC 和 MSVC 配置。Clang 直接使用特性探测，
+# 仅在网络库和引用其公开头文件的目标上关闭缺失的编译器配置。
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+   NOT EXISTS "${CMAKE_SOURCE_DIR}/../third_party/asio/include/boost/config/compiler/clang.hpp")
+    target_compile_definitions(gridyard_network PUBLIC BOOST_NO_COMPILER_CONFIG)
+endif()
 target_link_libraries(gridyard_network PUBLIC Threads::Threads)
 target_link_libraries(gridyard_core PUBLIC gridyard_network)
 if(WIN32)

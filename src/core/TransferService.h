@@ -55,7 +55,7 @@ public:
     using OpenDispatcher = std::function<void(std::function<void()>)>;
     using BlockingTaskRunner = std::function<void(std::function<void()> work)>;
 
-    // 回调在归属线程执行，界面操作须投递，析构须在其他线程完成
+    // 回调和析构都在归属线程执行，界面操作须投递
     // 创建监听器并配置接收目录与事件通知
     TransferService(std::uint16_t port, std::filesystem::path directory,
                     OfferCallback offer, ResultCallback result, std::filesystem::path logPath = {},
@@ -66,7 +66,7 @@ public:
     TransferService &operator=(const TransferService &) = delete;
     // 归属线程：排空投递队列、驱动网络一次、检查无进展时限，返回本轮处理量
     std::size_t poll();
-    // 归属线程：只检查无进展时限，网络由外部单独驱动时使用
+    // 归属线程：先应用已投递的进展，再检查无进展时限
     void checkDeadline(std::chrono::steady_clock::time_point now);
     // 停止监听与全部连接，须在归属线程调用
     void closeAll();
@@ -80,6 +80,10 @@ public:
     const std::string &error() const;
     // 返回实际监听端口
     std::uint16_t port() const;
+    // 清库前仅在空闲时暂停准入，恢复后才允许使用重置后的接收路径
+    bool pauseAdmission();
+    // 恢复临时暂停，不影响已开始的停机
+    void resumeAdmission();
     // 空闲时原子关闭准入，返回是否可以直接退出
     bool beginCloseIfIdle();
     // 确认退出后立即关闭准入
@@ -104,8 +108,8 @@ public:
     // 测试连接可达性，结果由网络线程回调
     void connectToHost(const std::string &address, std::uint16_t port,
                        std::function<void(const std::string &)> callback);
-    // 对当前接收请求做一次决定
-    bool decide(bool accept);
+    // 提交决定时核对来件代次，直接使用当前会话的调用者可省略代次
+    bool decide(bool accept, std::uint64_t expectedGeneration = 0);
     // 异步取消指定会话，等待确认时按拒绝处理
     void cancel(std::u16string session);
     // 更新以后请求使用的接收目录

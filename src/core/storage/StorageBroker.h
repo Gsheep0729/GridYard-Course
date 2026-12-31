@@ -77,13 +77,18 @@ public:
     // 当前进程号，供打开请求与重开核对使用
     static long currentPid();
 
-    // 枚举存在数据的实例编号，0 号取当前配置路径
+    // 枚举各编号的数据，0 号始终取默认实例配置
     std::vector<InstanceSummary> listInstances() const;
-    // 删除指定实例的全部数据，含接收目录
-    bool removeInstanceData(int instance) const;
-
-    // 本实例清空缓存：关库、删文件、重建配置并重开，接收目录内容不动
-    void clearCache(bool includeStopped);
+    // 当前编号、注册表不可用或条目损坏时不允许删除
+    bool confirmedStopped(int instance) const;
+    // 供二次确认显示的默认目录，空路径表示仅清缓存
+    std::filesystem::path removableDirectory(int instance) const;
+    // 持有编号锁后复核注册表和用户确认的目录
+    InstanceStore::Cleanup removeInstanceData(int instance, const std::filesystem::path &confirmedDirectory) const;
+    // 在存储线程关库清理本实例，重开后再清理已锁定的子实例
+    bool clearCache(const std::vector<int> &stopped) const;
+    // 清理完成后由调用线程重新读取本实例的设置
+    void reloadSettings();
     // 历史查询经注入的出口转发到存储 Worker
     void queryHistory(const std::string &session) const;
 
@@ -91,7 +96,7 @@ private:
     // 补建接收目录与日志父目录，构造与清库后共用
     void ensureDirectories() const;
 
-    int _instance{0};  // 本实例编号，清库时跳过自身
+    int _instance{0};  // 本实例单独清理，不能当作已停止的子实例
     InstanceConfig _config;  // 当前实例的路径与开关
     InstanceRegistry _registry;  // 本机实例注册表
     InstanceStore _store;  // 实例目录枚举与清理

@@ -49,6 +49,7 @@ private:
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList localInstances READ localInstances NOTIFY localInstancesChanged)
     Q_PROPERTY(QVariantList instanceList READ instanceList NOTIFY instanceListChanged)
+    Q_PROPERTY(bool cleanupPending READ cleanupPending NOTIFY cleanupPendingChanged)
     Q_PROPERTY(QString instanceLimitReason READ instanceLimitReason NOTIFY instanceLimitReasonChanged)
     Q_PROPERTY(QString selectedKey READ selectedKey NOTIFY selectionChanged)
     Q_PROPERTY(QString selectedName READ selectedName NOTIFY selectionChanged)
@@ -85,6 +86,7 @@ private:
     Q_PROPERTY(QString transferPhase READ transferPhase NOTIFY transferChanged)
     Q_PROPERTY(QString transferTaskType READ transferTaskType NOTIFY transferChanged)
     Q_PROPERTY(bool transferBusy READ transferBusy NOTIFY transferChanged)
+    Q_PROPERTY(quint64 currentOfferGeneration READ currentOfferGeneration NOTIFY currentOfferGenerationChanged)
     Q_PROPERTY(bool offerPending READ offerPending NOTIFY transferChanged)
     Q_PROPERTY(QString historyWarning READ historyWarning NOTIFY historyWarningChanged)
     Q_PROPERTY(int listenPort READ listenPort NOTIFY listenPortChanged)
@@ -121,17 +123,21 @@ public:
     QString instanceLimitReason() const;
     // 重新扫描实例数据目录并通知界面
     Q_INVOKABLE void refreshInstanceList();
+    // 避免并行清库与变更接收路径
+    bool cleanupPending() const;
     // 清空本实例缓存，可选连带清理已停止子实例
     Q_INVOKABLE QString clearCache(bool includeStopped);
     // 按编号重开实例，结果由轮询与后续提示体现
     Q_INVOKABLE QString reopenInstance(int instance);
-    // 删除已停止实例的全部数据
-    Q_INVOKABLE QString removeInstance(int instance);
+    // 二次确认中列出将被删除的接收目录
+    Q_INVOKABLE QString removableDirectory(int instance) const;
+    // 按确认时的路径删除已停止实例的数据
+    Q_INVOKABLE QString removeInstance(int instance, const QString &confirmedDirectory);
     // 用户在关窗确认里取消时作废重启，开关已落盘为关
     Q_INVOKABLE void cancelRestart();
     // 取走并清除重启标志，供进程入口在退出后重新拉起
     static bool takeRestartRequest();
-    // 真实监听端口，监听失败时退回编号推算值
+    // 实际监听端口，监听失败时为零
     std::uint16_t boundPort() const;
     // 当前选中会话的键，空串表示未选择
     QString selectedKey() const;
@@ -254,7 +260,9 @@ public:
     // 向指定端点发送所选的本地文件
     Q_INVOKABLE QString sendFile(const QString &address, int port, const QUrl &file);
     // 接受或拒绝当前接收请求
-    Q_INVOKABLE void decideOffer(bool accept);
+    Q_INVOKABLE void decideOffer(bool accept, quint64 generation);
+    // 当前弹窗展示的来件代次，0 表示该请求已失效
+    quint64 currentOfferGeneration() const;
     // 取消当前任务，结果由会话线程通知
     Q_INVOKABLE void cancelTransfer();
     // 返回最近一次历史存储故障提示
@@ -300,6 +308,9 @@ signals:
     // 当前接收请求代次变化，0 表示没有待确认请求
     void currentOfferGenerationChanged(quint64 generation);
     void developerLaunchResult(const QString &message);
+    // 清理期间暂停重复操作，结果送回发起操作的窗口
+    void cleanupPendingChanged();
+    void cleanupFinished(int instance, const QString &message);
 
 private:
     friend class ControllerTransferProbe;
@@ -342,14 +353,14 @@ private:
                             quint64 total, bool saved, bool rejected, bool disconnected,
                             bool cancelled, bool timedOut);
     // 发送准入结果回到界面线程
-    void applySendAdmission(bool accepted, const QString &message);
+    void applySendAdmission(const QString &session, bool accepted, const QString &message);
     // 接收决定是否生效回到界面线程
-    void applyOfferDecision(bool applied);
+    void applyOfferDecision(quint64 generation, bool applied);
     // 两秒一轮：清过期、同步本机实例、按需拉起、消费打开请求
     void pollInstances();
     // 把注册表里存活的其他实例同步为本机测试条目
     void syncLocalInstances();
-    // 四个闸门同时成立才允许自动拉起
+    // 核对开关、实例状态、运行条件与重试次数后才允许自动拉起
     bool fixtureLaunchAllowed() const;
     // 闸门成立时派生一个 fixture 实例
     void maybeLaunchFixture();
@@ -357,6 +368,12 @@ private:
     QString spawnChild(const QStringList &extraArguments);
     // 拉起收尾：解除在途标志、保留常驻原因
     void finishChildLaunch(const QString &reason);
+    // 保存与清库后同步路径、草稿和会话线程
+    void syncSettings(bool enabled);
+    // 清库或删除由存储线程持锁处理，负编号代表清空本机缓存
+    QString queueCleanup(int instance, bool includeStopped, const QString &directory);
+    // 只有清本实例缓存才需要重新读取配置并恢复准入
+    void finishCleanup(int instance, const QString &message);
     // 关闭开发者模式时按注册表终止其他实例，不删数据
     void stopChildInstances();
     // 请求按正常关窗流程退出，由进程入口在返回后重启
@@ -398,6 +415,8 @@ private:
     QVariantList _localInstances;  // 注册表同步的本机实例条目
     QVariantList _instanceList;  // 实例管理弹窗的数据快照
     QString _instanceLimitReason;  // 编号耗尽或拉起失败的原因
+    bool _cleanupPending{false};  // 清理结果回到界面之前禁止重复排队
+    bool _stoppingChildren{false};  // 关闭开发者模式后等待子实例退出
     bool _launchPending{false};  // 是否有一次拉起在途
     bool _launchIsFixture{false};  // 在途拉起是否来自自动拉起
     int _fixtureFailures{0};  // 本次运行自动拉起的连续失败次数
@@ -405,6 +424,7 @@ private:
     std::function<bool(const QStringList &)> _childLauncher;  // 子实例派发，留作测试注入
     QString _selectedKey;  // 当前选中会话键
     QString _taskOwnerKey;  // 当前或最近任务所属会话键
+    QString _pendingSendSession;  // 当前暂存文件正在等待的发送准入结果
     QString _pendingPath;  // 暂存待发送文件路径
     QString _pendingKey;  // 暂存文件冻结的目标会话键
     int _pendingPort{0};  // 暂存文件冻结的目标端口

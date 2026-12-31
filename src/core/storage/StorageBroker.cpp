@@ -91,47 +91,45 @@ bool StorageBroker::removeOpenRequest(const OpenRequest &request) { return _regi
 // 当前进程号，转交给注册表的静态实现
 long StorageBroker::currentPid() { return InstanceRegistry::currentPid(); }
 
-// 枚举存在数据的实例编号，0 号路径取当前配置
+// 从子实例打开管理页时，0 号也要单独读取默认实例配置
 std::vector<InstanceSummary> StorageBroker::listInstances() const { return _store.list(InstanceConfig{0}); }
-// 删除实例全部数据，调用方须先确认实例已停止
-bool StorageBroker::removeInstanceData(int instance) const { return _store.removeAll(instance); }
-
-// 清空本实例缓存：先关库再删文件，最后重建配置并重开，接收目录一律不动
-void StorageBroker::clearCache(bool includeStopped)
+// 清理所用的判定比列表展示更严格，损坏条目和当前进程都不允许删除
+bool StorageBroker::confirmedStopped(int instance) const
 {
-    // 连接还在时删库会让后续写入落到已删除的文件上，必须先同步关库
+    return instance != _instance && _registry.confirmedStopped(instance);
+}
+
+// 只向确认弹窗提供该编号能安全删除的默认目录
+std::filesystem::path StorageBroker::removableDirectory(int instance) const
+{
+    return confirmedStopped(instance) ? _store.removableDirectory(instance) : std::filesystem::path{};
+}
+
+// 持锁后重查，避免把重新启动的实例按旧快照删除
+InstanceStore::Cleanup StorageBroker::removeInstanceData(int instance,
+                                                         const std::filesystem::path &confirmedDirectory) const
+{
+    if (!confirmedStopped(instance)) return InstanceStore::Cleanup::Failed;
+    return _store.removeAll(instance, confirmedDirectory);
+}
+
+// 关闭和重开与队列中的写入保持先后顺序，清理过程不修改界面正在读取的配置
+bool StorageBroker::clearCache(const std::vector<int> &stopped) const
+{
     if (_historyClose) _historyClose();
-    const auto database = _config.databasePath();
-    const auto logPath = _config.logPath();
-    std::error_code error;
-    std::filesystem::remove(database, error);
-    error.clear();
-    std::filesystem::remove(database.string() + "-wal", error);
-    error.clear();
-    std::filesystem::remove(database.string() + "-shm", error);
-    error.clear();
-    std::filesystem::remove(logPath, error);
-    error.clear();
-    std::filesystem::remove_all(_config.configPath().parent_path(), error);
-    error.clear();
-    if (includeStopped) {
-        for (const auto &summary : _store.list(InstanceConfig{0})) {
-            if (summary.instance == _instance) continue;
-            bool alive = false;
-            if (_registry.available()) {
-                for (const auto &entry : _registry.readAll()) {
-                    if (entry.instance == summary.instance && _registry.isAlive(entry)) alive = true;
-                }
-            }
-            // 运行中的子实例由它自己管理，跳过
-            if (alive) continue;
-            _store.clearCache(summary.instance);
-        }
+    bool success = _store.clearCache(_instance) != InstanceStore::Cleanup::Failed;
+    if (_historyReopen) _historyReopen();
+    for (int number : stopped) {
+        if (!confirmedStopped(number) || _store.clearCache(number) == InstanceStore::Cleanup::Failed) success = false;
     }
-    // 目录被删后内存里的路径不再可靠，按实例号重建配置再补建目录
+    return success;
+}
+
+// 清库结果回到界面线程后才替换配置
+void StorageBroker::reloadSettings()
+{
     _config = InstanceConfig{_instance};
     ensureDirectories();
-    if (_historyReopen) _historyReopen();
 }
 
 // 历史查询转发到同一个存储 Worker，结果仍由 Worker 的既有信号回界面

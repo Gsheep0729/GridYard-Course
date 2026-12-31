@@ -12,6 +12,7 @@
 #include "core/AppController.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -34,7 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#include <thread>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 
@@ -52,10 +53,10 @@ AppController *controllerInstance = nullptr;
 bool restartRequested = false;  // 关闭开发者模式后要求进程重启
 
 // 限时等待线程退出，超时写 stderr 并按停机例外直接结束进程
-void waitThreadBounded(QThread *thread, const char *message)
+void waitThreadBounded(QThread *thread, QDeadlineTimer deadline, const char *message)
 {
     if (!thread) return;
-    if (thread->wait(2000)) return;
+    if (thread->wait(deadline)) return;
     std::fprintf(stderr, "%s\n", message);
     std::_Exit(0);
 }
@@ -67,6 +68,9 @@ bool isIpv4Address(const QString &address)
     if (parts.size() != 4) return false;
     for (const auto &part : parts) {
         if (part.isEmpty() || part.size() > 3) return false;
+        for (const auto c : part) {
+            if (c < QLatin1Char('0') || c > QLatin1Char('9')) return false;
+        }
         bool ok = false;
         const int value = part.toInt(&ok);
         if (!ok || value < 0 || value > 255) return false;
@@ -111,7 +115,7 @@ void AppController::startStorage()
     _storageThread = std::make_unique<QThread>();
     _storageWorker = new StorageWorker{_storage->databasePath(), _storage->logPath()};
     _storageWorker->attachToThread(_storageThread.get());
-    // 历史查询与清库前后的关库、重开都转交同一个 Worker，代管者是唯一入口
+    // 历史查询和清库经代管者转交同一工作对象，终态由会话线程直接排队写入
     _storage->setHistorySink(
         [worker = _storageWorker](const std::string &session) { worker->queryText(session); },
         [worker = _storageWorker] { worker->close(); },
@@ -184,7 +188,7 @@ void AppController::startTransfer()
     int startupTimeoutMs = 2000;
     bool timeoutConfigured = false;
     const int configuredTimeout = qEnvironmentVariableIntValue("GRIDYARD_STARTUP_TIMEOUT_MS", &timeoutConfigured);
-    if (timeoutConfigured && configuredTimeout > 0) startupTimeoutMs = configuredTimeout;
+    if (timeoutConfigured && configuredTimeout > 0) startupTimeoutMs = std::min(configuredTimeout, 2000);
     if (!ready->tryAcquire(1, startupTimeoutMs)) {
         _networkError = tr("网络初始化超时");
         _boundPort = 0;
@@ -207,7 +211,7 @@ void AppController::postTransferProgress(const QString &session, quint64 process
         emit transferChanged();
         // 接收会话的标题副行直接取任务状态，随进度一并刷新
         if (!_selectedKey.isEmpty() && !selectionIsDevice()) emit selectionChanged();
-    }, Qt::QueuedConnection);
+    }, Qt::AutoConnection);
 }
 
 // 将业务终态排队到界面线程，历史写入独立处理
@@ -232,7 +236,7 @@ void AppController::postTransferTerminal(const QString &session, const QString &
         emit transferChanged();
         // 接收会话的标题副行直接取任务状态，随终态一并刷新
         if (!_selectedKey.isEmpty() && !selectionIsDevice()) emit selectionChanged();
-    }, Qt::QueuedConnection);
+    }, Qt::AutoConnection);
 }
 
 // 新的接收请求到达，仅在代次仍有效时展示确认
@@ -298,8 +302,17 @@ void AppController::onTransferTerminal(const QString &session, const QString &pa
 }
 
 // 发送准入失败时回退乐观状态并给出提示
-void AppController::applySendAdmission(bool accepted, const QString &message)
+void AppController::applySendAdmission(const QString &session, bool accepted, const QString &message)
 {
+    if (_pendingSendSession == session) {
+        _pendingSendSession.clear();
+        if (accepted) {
+            // 选择器可能已经重新打开，保留打开时冻结的目标
+            _pendingPath.clear();
+            emit pendingChanged();
+        }
+    }
+    if (session != _transferSession || _transferDirection != tr("发送") || !_transferBusy) return;
     if (!accepted) {
         _sendError = message;
         _transferBusy = false;
@@ -313,9 +326,10 @@ void AppController::applySendAdmission(bool accepted, const QString &message)
 }
 
 // 接收决定未生效时恢复等待确认，终态信号会再覆盖
-void AppController::applyOfferDecision(bool applied)
+void AppController::applyOfferDecision(quint64 generation, bool applied)
 {
-    if (!applied && _transferBusy && !_offerPending) {
+    if (!applied && generation == _currentOfferGeneration && _transferBusy && !_offerPending
+        && _transferDirection == tr("接收")) {
         _offerPending = true;
         _transferState = tr("等待确认");
         emit transferChanged();
@@ -323,7 +337,7 @@ void AppController::applyOfferDecision(bool applied)
     emit offerDecisionApplied(applied);
 }
 
-// 先停文件任务与网络，再限时停掉存储线程，最后销毁界面与其他对象
+// 先关闭网络，再排空文件与会话任务，最后收束存储线程和界面
 AppController::~AppController()
 {
     // S0：界面侧关准入，后续到达的请求由会话线程拒绝
@@ -341,11 +355,15 @@ AppController::~AppController()
             std::_Exit(0);
         }
     }
-    // S2/S3：两个线程先各发退出请求，再依次限时等待
-    if (_fileThread) _fileThread->quit();
-    if (_transferThread) _transferThread->quit();
-    waitThreadBounded(_fileThread.get(), "文件任务排空超时，未完成记录可能缺失。");
-    waitThreadBounded(_transferThread.get(), "会话线程停止超时，未完成记录可能缺失。");
+    // S2/S3 共用两秒。排在所有文件任务之后的通知允许会话线程销毁服务，
+    // 两个事件循环随即分别退出，避免仍在执行的文件任务回投到已释放的服务。
+    const QDeadlineTimer deadline{2000};
+    QMetaObject::invokeMethod(_fileWorker, [worker = _transferWorker] {
+        QMetaObject::invokeMethod(worker, &TransferWorker::finishShutdown, Qt::QueuedConnection);
+        QThread::currentThread()->quit();
+    }, Qt::QueuedConnection);
+    waitThreadBounded(_fileThread.get(), deadline, "文件任务排空超时，未完成记录可能缺失。");
+    waitThreadBounded(_transferThread.get(), deadline, "会话线程停止超时，未完成记录可能缺失。");
     _fileWorker = nullptr;
     _transferWorker = nullptr;
     // S4：存储线程在槽内关闭连接后再退出，已排队的历史写入先于关闭执行
@@ -620,6 +638,8 @@ QString AppController::setPendingFile(const QUrl &file)
 {
     if (_pendingKey.isEmpty()) return tr("请先选择一台设备。");
     if (!file.isLocalFile() || file.toLocalFile().isEmpty()) return tr("请选择本地文件。");
+    // 上一笔发送的准入回报不能清掉用户刚选的文件
+    _pendingSendSession.clear();
     _pendingPath = file.toLocalFile();
     emit pendingChanged();
     return {};
@@ -629,6 +649,7 @@ QString AppController::setPendingFile(const QUrl &file)
 void AppController::cancelPendingFile()
 {
     if (_pendingPath.isEmpty() && _pendingKey.isEmpty()) return;
+    _pendingSendSession.clear();
     _pendingPath.clear();
     _pendingKey.clear();
     _pendingAddress.clear();
@@ -636,7 +657,7 @@ void AppController::cancelPendingFile()
     emit pendingChanged();
 }
 
-// 发送暂存文件，成功后才清空暂存，失败保留供重试
+// 发送暂存文件，等会话线程准入后才清除选择，未准入时保留供重试
 QString AppController::sendPendingFile()
 {
     if (_pendingPath.isEmpty() || _pendingKey.isEmpty()) return tr("请先选择文件和设备。");
@@ -647,11 +668,7 @@ QString AppController::sendPendingFile()
     const auto error = sendFile(address, port, QUrl::fromLocalFile(_pendingPath));
     if (!error.isEmpty()) return error;
     _taskOwnerKey = owner;
-    _pendingPath.clear();
-    _pendingKey.clear();
-    _pendingAddress.clear();
-    _pendingPort = 0;
-    emit pendingChanged();
+    _pendingSendSession = _transferSession;
     emit selectionChanged();
     return {};
 }
@@ -781,16 +798,29 @@ QString AppController::saveDeveloperEnabled(bool enabled)
 // 目录准备及配置保存成功后才更新界面读取的路径
 QString AppController::saveSettings(bool enabled, const QString &path)
 {
+    if (_cleanupPending || _stoppingChildren) return tr("实例正在清理或退出，请稍后重试。");
     const auto result = _storage->saveSettings(enabled, path.toStdString());
     if (result == StorageBroker::SettingsResult::InvalidPath) return tr("请输入有效的绝对路径。");
     if (result == StorageBroker::SettingsResult::DirectoryError) return tr("无法准备接收目录，请检查路径。");
     if (result == StorageBroker::SettingsResult::SaveFailed) return tr("保存失败，请检查配置目录。");
     // 先落盘再收尾，写反会让新进程读到旧开关
     const bool closingDeveloper = _developerEnabled && !enabled;
+    syncSettings(enabled);
+    if (closingDeveloper) {
+        syncLocalInstances();
+        stopChildInstances();
+    }
+    return {};
+}
+
+// 配置保存和缓存重置后都要同步目录、开关和设置页草稿
+void AppController::syncSettings(bool enabled)
+{
     _receiveDesk.reset();
     _receiveDirectory = std::make_unique<ReceiveDirectory>(_storage->receivePath());
     _receiveDesk = std::make_unique<ReceiveDesk>(*_receiveDirectory);
     _receiveDesk->refresh();
+    // 目录更新排到会话线程，仅供之后的接收请求使用
     const auto directory = _storage->receivePath();
     QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, directory] { worker->setDirectory(directory); },
                               Qt::QueuedConnection);
@@ -805,13 +835,6 @@ QString AppController::saveSettings(bool enabled, const QString &path)
     emit settingsDraftPathChanged();
     emit settingsDraftDeveloperChanged();
     emit settingsModifiedChanged();
-    if (closingDeveloper) {
-        // 开关已落盘，接着终止子实例；重启排到设置弹窗收尾之后
-        stopChildInstances();
-        syncLocalInstances();
-        QMetaObject::invokeMethod(this, [this] { requestRestart(); }, Qt::QueuedConnection);
-    }
-    return {};
 }
 
 // 派生一个子实例并轮询回执，编号用尽时把原因留给设置页
@@ -822,9 +845,10 @@ QString AppController::launchDeveloperInstance()
     return spawnChild({});
 }
 
-// 四个闸门同时成立才允许自动拉起，任一不成立都不派生
+// 清理和退出期间暂停自动拉起，正常运行时检查启动条件
 bool AppController::fixtureLaunchAllowed() const
 {
+    if (_cleanupPending || _stoppingChildren) return false;
     if (_instance != 0 || _fixture) return false;  // 只有普通实例拉起，测试实例自身不再拉起
     if (!_developerEnabled) return false;  // 关闭开关后不再拉起
     if (!_networkError.isEmpty() || _boundPort == 0) return false;  // 监听失败时拉起的对端也连不上
@@ -972,54 +996,37 @@ void AppController::syncLocalInstances()
     }
 }
 
-// 关闭开发者模式时按注册表终止其他实例，失败逐级升级到强杀
+// 关闭开发者模式只终止测试实例，定时复核进程身份，不在界面线程睡眠
 void AppController::stopChildInstances()
 {
-    if (!_storage->registryAvailable()) return;
-    struct Target {
-        int instance;
-        long pid;
-        unsigned long long procStart;
-        std::string bootId;
-    };
-    std::vector<Target> targets;
+    _stoppingChildren = true;
+    std::vector<RegistryEntry> targets;
     for (const auto &entry : _storage->registryEntries()) {
-        if (entry.instance == _instance) continue;
-        if (!_storage->registryIsProcessAlive(entry.pid, entry.procStart, entry.bootId)) {
-            _storage->removeRegistryEntry(entry.instance);
-            continue;
-        }
-        targets.push_back({entry.instance, entry.pid, entry.procStart, entry.bootId});
+        if (entry.instance == 0 || entry.instance == _instance || !_storage->registryIsAlive(entry)) continue;
+        targets.push_back(entry);
+        ::kill(static_cast<pid_t>(entry.pid), SIGTERM);
     }
-    // 先礼后兵：先用 SIGTERM 让子实例自己收尾
-    for (const auto &target : targets) ::kill(static_cast<pid_t>(target.pid), SIGTERM);
-    // 子实例由 startDetached 派生，不是本进程的子进程，只能轮询 /proc 判断是否退出
-    const auto waitExited = [this](const std::vector<Target> &pending, std::chrono::milliseconds limit) {
-        const auto deadline = std::chrono::steady_clock::now() + limit;
-        std::vector<bool> exited(pending.size(), false);
-        while (true) {
-            bool all = true;
-            for (std::size_t index = 0; index < pending.size(); ++index) {
-                if (exited[index]) continue;
-                if (!_storage->registryIsProcessAlive(pending[index].pid, pending[index].procStart, pending[index].bootId)) {
-                    exited[index] = true;
-                    continue;
-                }
-                all = false;
-            }
-            if (all || std::chrono::steady_clock::now() >= deadline) return;
-            std::this_thread::sleep_for(std::chrono::milliseconds{25});
+    const int interval = targets.empty() ? 0 : 25;
+    auto *timer = new QTimer{this};
+    QElapsedTimer elapsed;
+    elapsed.start();
+    connect(timer, &QTimer::timeout, this, [this, timer, elapsed, targets = std::move(targets), forced = false]() mutable {
+        bool pending = false;
+        const auto ms = elapsed.elapsed();
+        for (const auto &target : targets) {
+            if (!_storage->registryIsAlive(target)) continue;
+            pending = true;
+            if (ms >= 3000 && !forced) ::kill(static_cast<pid_t>(target.pid), SIGKILL);
         }
-    };
-    waitExited(targets, std::chrono::milliseconds{3000});
-    // 超时仍未退出的按身份复核后强杀，再等一秒
-    for (const auto &target : targets) {
-        if (!_storage->registryIsProcessAlive(target.pid, target.procStart, target.bootId)) continue;
-        ::kill(static_cast<pid_t>(target.pid), SIGKILL);
-    }
-    waitExited(targets, std::chrono::milliseconds{1000});
-    // 只清表项，实例数据留给清空缓存与删除入口
-    for (const auto &target : targets) _storage->removeRegistryEntry(target.instance);
+        if (ms >= 3000) forced = true;
+        if (pending && ms < 4000) return;
+        timer->stop();
+        timer->deleteLater();
+        _storage->pruneRegistry();
+        _stoppingChildren = false;
+        requestRestart();
+    });
+    timer->start(interval);
 }
 
 // 请求按正常关窗流程退出，让在途任务仍能走既有确认框
@@ -1050,10 +1057,10 @@ bool AppController::takeRestartRequest()
 void AppController::refreshInstanceList()
 {
     QVariantList list;
-    std::vector<int> running;
+    std::vector<int> running{_instance};
     if (_storage->registryAvailable()) {
         for (const auto &entry : _storage->registryEntries()) {
-            if (entry.instance == _instance || _storage->registryIsAlive(entry)) running.push_back(entry.instance);
+            if (entry.instance != _instance && _storage->registryIsAlive(entry)) running.push_back(entry.instance);
         }
     }
     const auto runningState = [&running](int instance) {
@@ -1069,7 +1076,10 @@ void AppController::refreshInstanceList()
         item.insert(QStringLiteral("fileCount"), static_cast<qlonglong>(summary.fileCount));
         item.insert(QStringLiteral("lastUsedAt"), static_cast<qlonglong>(summary.lastUsedAt));
         item.insert(QStringLiteral("running"), runningState(summary.instance));
-        item.insert(QStringLiteral("status"), runningState(summary.instance) ? tr("运行中") : tr("已停止"));
+        const bool stopped = !runningState(summary.instance) && _storage->confirmedStopped(summary.instance);
+        item.insert(QStringLiteral("stopped"), stopped);
+        item.insert(QStringLiteral("status"), runningState(summary.instance) ? tr("运行中")
+                                                                          : stopped ? tr("已停止") : tr("状态未知"));
         list.append(item);
     }
     // 运行中但还没有数据目录的实例也列出来，便于查看与重开
@@ -1085,6 +1095,7 @@ void AppController::refreshInstanceList()
         item.insert(QStringLiteral("fileCount"), 0);
         item.insert(QStringLiteral("lastUsedAt"), 0);
         item.insert(QStringLiteral("running"), true);
+        item.insert(QStringLiteral("stopped"), false);
         item.insert(QStringLiteral("status"), tr("运行中"));
         list.append(item);
     }
@@ -1094,31 +1105,60 @@ void AppController::refreshInstanceList()
     }
 }
 
-// 清空缓存先收束存储线程再删文件，接收目录里的文件一律不动
+// 缓存和删除操作共用一个存储队列
+bool AppController::cleanupPending() const { return _cleanupPending; }
+
+// 清空本实例缓存，可选已停止的子实例，均保留接收文件
 QString AppController::clearCache(bool includeStopped)
 {
     if (_transferBusy || _offerPending) return tr("有任务正在进行，暂时不能清空缓存。");
-    // 关库、删文件、重建配置与重开都交给代管者；
-    // 限时兜底保证存储线程卡住时不让界面无限等待
-    {
-        ShutdownDeadline deadline;
-        _storage->clearCache(includeStopped);
+    if (includeStopped && !_storage->registryAvailable()) return tr("无法核实其他实例的运行状态。");
+    return queueCleanup(-1, includeStopped, {});
+}
+
+// 在存储线程持有与启动入口相同的编号锁，防止刚检查完状态就有新进程启动
+QString AppController::queueCleanup(int instance, bool includeStopped, const QString &directory)
+{
+    if (_cleanupPending || _stoppingChildren || _closing) return tr("实例正在清理或退出，请稍后重试。");
+    if (instance < 0 && !_transferWorker->pauseAdmission()) return tr("当前有任务或网络尚未就绪，暂时不能清空缓存。");
+    _cleanupPending = true;
+    emit cleanupPendingChanged();
+    auto *storage = _storage.get();
+    const bool queued = QMetaObject::invokeMethod(_storageWorker,
+        [this, worker = _storageWorker, storage, instance, includeStopped, directory] {
+            const auto message = worker->cleanup(*storage, instance, includeStopped, directory);
+            QMetaObject::invokeMethod(this, [this, instance, message] {
+                finishCleanup(instance, message);
+            }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
+    if (queued) return {};
+    if (instance < 0) QMetaObject::invokeMethod(_transferWorker, &TransferWorker::resumeAdmission, Qt::QueuedConnection);
+    _cleanupPending = false;
+    emit cleanupPendingChanged();
+    return tr("无法提交清理任务。");
+}
+
+// 清库后先恢复配置和准入，删除其他实例只需刷新列表
+void AppController::finishCleanup(int instance, const QString &message)
+{
+    const auto finished = [this, instance, message] {
+        _cleanupPending = false;
+        emit cleanupPendingChanged();
+        refreshInstanceList();
+        emit cleanupFinished(instance, message);
+    };
+    if (instance >= 0) {
+        finished();
+        return;
     }
-    _receiveDirectory = std::make_unique<ReceiveDirectory>(_storage->receivePath());
-    _receiveDesk = std::make_unique<ReceiveDesk>(*_receiveDirectory);
-    _receiveDesk->refresh();
-    const auto directory = _storage->receivePath();
-    QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, directory] { worker->setDirectory(directory); },
-                              Qt::QueuedConnection);
-    // 无配置按开启处理，清空后回到首启状态
-    _developerEnabled = _storage->developerEnabled();
-    emit developerEnabledChanged();
-    emit receiveRootPathChanged();
-    emit receiveStatusChanged();
-    emit resourcePathsChanged();
+    _storage->reloadSettings();
+    syncSettings(_storage->developerEnabled());
     syncLocalInstances();
-    refreshInstanceList();
-    return {};
+    // 目录切换和准入恢复按队列顺序生效后，界面才允许下一次清理
+    QMetaObject::invokeMethod(_transferWorker, [this, worker = _transferWorker, finished] {
+        worker->resumeAdmission();
+        QMetaObject::invokeMethod(this, finished, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
 }
 
 // 按编号重开，10 秒内未见存活条目才提示失败
@@ -1157,22 +1197,19 @@ QString AppController::reopenInstance(int instance)
     return {};
 }
 
-// 删除只对已停止实例生效，重开失败与开关关闭都保留数据
-QString AppController::removeInstance(int instance)
+// 自定义和共享目录不参与删除，弹窗显示实际会被移除的路径
+QString AppController::removableDirectory(int instance) const
+{
+    return QString::fromStdString(_storage->removableDirectory(instance).string());
+}
+
+// 仅接受与二次确认一致的路径，存储线程持锁后还会再次检查
+QString AppController::removeInstance(int instance, const QString &confirmedDirectory)
 {
     if (instance < 0 || instance > 9) return tr("实例编号无效。");
-    if (instance == _instance) return tr("不能删除正在运行的实例。");
-    if (_storage->registryAvailable()) {
-        for (const auto &entry : _storage->registryEntries()) {
-            if (entry.instance == instance && _storage->registryIsAlive(entry)) {
-                return tr("实例 #%1 正在运行，无法删除。").arg(instance);
-            }
-        }
-    }
-    if (!_storage->removeInstanceData(instance)) return tr("实例 #%1 没有可删除的数据。").arg(instance);
-    if (_storage->registryAvailable()) _storage->removeRegistryEntry(instance);
-    refreshInstanceList();
-    return {};
+    if (!_storage->confirmedStopped(instance)) return tr("无法确认实例 #%1 已停止。").arg(instance);
+    if (removableDirectory(instance) != confirmedDirectory) return tr("接收目录已变化，请重新确认。");
+    return queueCleanup(instance, false, confirmedDirectory);
 }
 
 // 连接结果回到界面线程，再通知调用方
@@ -1246,13 +1283,13 @@ QString AppController::transferTaskType() const
 }
 // 返回任务占用状态
 bool AppController::transferBusy() const { return _transferBusy; }
-// 空闲时按界面缓存关闭准入，避免新任务与关窗交错
+// 界面空闲后再核对业务层的准入锁，避免新任务与关窗交错
 bool AppController::beginCloseIfIdle()
 {
     if (_closing) return true;
     if (_transferBusy || _offerPending) return false;
+    if (_transferWorker && !_transferWorker->requestCloseAdmission(true)) return false;
     _closing = true;
-    if (_transferWorker) _transferWorker->requestCloseAdmission();
     return true;
 }
 
@@ -1274,6 +1311,7 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
         return message;
     };
     if (_transferBusy) return fail(tr("已有任务正在进行。"));
+    if (_cleanupPending || _closing) return fail(tr("实例正在清理或退出，请稍后重试。"));
     if (address.trimmed().isEmpty() || port < 1 || port > 65535) return fail(tr("请输入有效地址和端口。"));
     if (!file.isLocalFile() || file.toLocalFile().isEmpty()) return fail(tr("请选择本地文件。"));
     const auto path = file.toLocalFile();
@@ -1297,7 +1335,7 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
     _transferSession = QString::fromStdU16String(session);
     _transferPeer = address.trimmed();
     _transferDirection = tr("发送");
-    // 摘要计算与建连尚未完成，先进入准备态，待请求真正发出后再转等待对方确认
+    // 摘要计算与建连尚未完成，先进入准备态，待请求入队后再转等待对方确认
     _transferState = tr("正在准备");
     _prepareProcessed = 0;
     _prepareTotal = 0;
@@ -1313,10 +1351,13 @@ QString AppController::sendFile(const QString &address, int port, const QUrl &fi
     return {};
 }
 
-// 接受或拒绝请求，决定结果经信号回到界面
-void AppController::decideOffer(bool accept)
+// 界面保留按下按钮时对应的来件身份
+quint64 AppController::currentOfferGeneration() const { return _currentOfferGeneration; }
+
+// 双重核对界面选择和会话线程当前的来件，避免操作后来到达的文件
+void AppController::decideOffer(bool accept, quint64 generation)
 {
-    if (!_offerPending) return;
+    if (!_offerPending || generation == 0 || generation != _currentOfferGeneration) return;
     _offerPending = false;
     if (accept) {
         _transferState = tr("正在接收");
@@ -1325,8 +1366,9 @@ void AppController::decideOffer(bool accept)
         refreshSelection();
     }
     emit transferChanged();
-    QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, accept] { worker->decide(accept); },
-                              Qt::QueuedConnection);
+    QMetaObject::invokeMethod(_transferWorker, [worker = _transferWorker, accept, generation] {
+        worker->decide(accept, generation);
+    }, Qt::QueuedConnection);
 }
 
 // 将取消意图投递到会话 Worker
