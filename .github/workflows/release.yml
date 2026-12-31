@@ -26,6 +26,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Build and test package in Arch
         shell: bash
@@ -62,8 +63,8 @@ jobs:
               (cd third_party/asio && sha256sum --check --quiet SHA256SUMS)
 
               useradd --create-home --uid 1000 builder
-              chown -R builder:builder /workspace
-              install -d -o builder -g builder /workspace/dist
+              install -d -o builder -g builder /workspace/dist /home/builder
+              find /workspace -mindepth 1 -maxdepth 1 ! -name .git -exec chown -R builder:builder {} +
               runuser -u builder -- env \
                 HOME=/home/builder \
                 GRIDYARD_COMPILER=gcc \
