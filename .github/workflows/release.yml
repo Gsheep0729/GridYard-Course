@@ -92,12 +92,6 @@ jobs:
           chmod -R a+rX /workspace/dist
           ARCH_SCRIPT
 
-      - name: Inspect package output
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          ls -la dist
-
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
