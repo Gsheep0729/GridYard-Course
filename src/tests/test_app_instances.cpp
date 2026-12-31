@@ -23,8 +23,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
 #include <iostream>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "检查失败：" << __LINE__ << '\n'; return 1; } } while (false)
@@ -83,6 +86,7 @@ bool canBind(unsigned short port)
     address.sin_addr.s_addr = htonl(INADDR_ANY);
     address.sin_port = htons(port);
     const bool available = ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
+    if (!available) std::cerr << "端口 " << port << " 无法绑定：" << std::strerror(errno) << '\n';
     ::close(fd);
     return available;
 }
@@ -117,9 +121,8 @@ int main(int argc, char *argv[])
     CHECK(canBind(35100));
     CHECK(canBind(35110));
     CHECK(canBind(35120));
-    CHECK(canBind(35130));
-    CHECK(canBind(35140));
-    CHECK(canBind(35150));
+    // 后三个只核对编号分配与进程存活，不参与 TCP 连接
+
     Child first;
     Child second;
     Child third;

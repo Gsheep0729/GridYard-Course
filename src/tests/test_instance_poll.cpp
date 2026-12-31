@@ -5,7 +5,7 @@
 * @author  GridYard Team
 * @brief   控制器轮询、拉起闸门与清空缓存边界测试
 *
-* 五种运行模式各自独立进程：默认模式逐条验证四条闸门、失败重试预算、请求消费、
+* 五种运行模式各自独立进程：默认模式验证拉起条件、失败重试预算、请求消费、
 * 本机实例同步与清空缓存；其余模式分别让某一条闸门不成立，确认都不会派生。
 */
 
@@ -22,6 +22,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QLockFile>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QThread>
@@ -33,6 +34,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -40,6 +42,8 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 
 // 供测试触及控制器内部状态，类名与头文件中的友元一致
 class ControllerTransferProbe {
@@ -49,7 +53,7 @@ public:
     {
         return controller->_childLauncher;
     }
-    // 四条闸门是否同时成立
+    // 是否满足自动拉起条件
     static bool allowed(AppController *controller) { return controller->fixtureLaunchAllowed(); }
     // 触发一次自动拉起
     static void launch(AppController *controller) { controller->maybeLaunchFixture(); }
@@ -65,6 +69,11 @@ public:
     static void poll(AppController *controller) { controller->pollInstances(); }
     // 模拟任务在途
     static void setBusy(AppController *controller, bool busy) { controller->_transferBusy = busy; }
+    // 让存储线程晚一点处理清理，检测界面线程是否仍能响应
+    static void delayStorage(AppController *controller)
+    {
+        QMetaObject::invokeMethod(controller->_storageWorker, [] { QThread::msleep(300); }, Qt::QueuedConnection);
+    }
     // 经控制器自己的存储 Worker 排队写一笔历史
     static void writeHistory(AppController *controller, const HistoryRecord &record) { controller->_storageWorker->write(record); }
     // 经控制器自己的存储 Worker 排队查询
@@ -217,28 +226,6 @@ int runDefaultMode(QGuiApplication &application)
     ControllerTransferProbe::poll(controller);
     if (handled != 2) return 18;
 
-    // 存活的其他实例同步为中栏条目，与手填条目分开
-    QProcess foreign;
-    foreign.start(QStringLiteral("sleep"), {QStringLiteral("30")});
-    if (!foreign.waitForStarted(5000)) return 19;
-    RegistryEntry entry;
-    entry.instance = 1;
-    entry.pid = static_cast<long>(foreign.processId());
-    entry.procStart = InstanceRegistry::processStart(entry.pid);
-    entry.bootId = InstanceRegistry::currentBootId();
-    entry.name = "instance-1";
-    entry.port = 35170;
-    entry.startedAt = 1764232800;
-    if (entry.procStart == 0 || !registry.writeEntry(entry)) return 20;
-    ControllerTransferProbe::poll(controller);
-    if (controller->localInstances().size() != 1) return 21;
-    const auto local = controller->localInstances().at(0).toMap();
-    if (local.value(QStringLiteral("name")).toString() != QStringLiteral("实例 #1")) return 22;
-    if (local.value(QStringLiteral("section")).toString() != QStringLiteral("local")) return 23;
-    if (!controller->devices().isEmpty()) return 24;
-    controller->selectDevice(local.value(QStringLiteral("key")).toString());
-    if (controller->selectedName() != QStringLiteral("实例 #1")) return 25;
-    if (controller->selectedStatus() != QStringLiteral("运行中")) return 26;
     // 选中本机条目后能真实发送：对端用真实接收服务接住文件
     const auto homePath = QString::fromLocal8Bit(qgetenv("HOME"));
     const auto receiveDir = homePath + QStringLiteral("/foreign-receive");
@@ -251,9 +238,9 @@ int runDefaultMode(QGuiApplication &application)
         source.close();
     }
     TransferService *receiverRaw = nullptr;
-    TransferService receiver{35170, receiveDir.toStdString(),
+    TransferService receiver{0, receiveDir.toStdString(),
         [&application, &receiverRaw](const TransferService::Offer &) {
-            // 接收决定回到界面线程再投递，服务线程里直接调用会堵住自己的任务队列
+            // 模拟界面收到来件后再决定，避免在来件回调内立即接受
             QMetaObject::invokeMethod(&application, [&receiverRaw] {
                 if (receiverRaw != nullptr) receiverRaw->decide(true);
             }, Qt::QueuedConnection);
@@ -262,11 +249,40 @@ int runDefaultMode(QGuiApplication &application)
     receiverRaw = &receiver;
     PollHost host;
     host.add([&] { return receiver.poll(); });
-    if (!receiver.error().empty()) return 68;
+    if (!receiver.error().empty() || receiver.port() == 0) {
+        std::cerr << "测试接收端监听失败：" << receiver.error() << '\n';
+        return 68;
+    }
+    // 存活的其他实例同步为中栏条目，与手填条目分开
+    QProcess foreign;
+    foreign.start(QStringLiteral("sleep"), {QStringLiteral("30")});
+    if (!foreign.waitForStarted(5000)) return 19;
+    RegistryEntry entry;
+    entry.instance = 1;
+    entry.pid = static_cast<long>(foreign.processId());
+    entry.procStart = InstanceRegistry::processStart(entry.pid);
+    entry.bootId = InstanceRegistry::currentBootId();
+    entry.name = "instance-1";
+    entry.port = receiver.port();
+    entry.startedAt = 1764232800;
+    if (entry.procStart == 0 || !registry.writeEntry(entry)) return 20;
+    ControllerTransferProbe::poll(controller);
+    if (controller->localInstances().size() != 1) return 21;
+    if (controller->removeInstance(1, {}).isEmpty() || controller->removeInstance(0, {}).isEmpty()) return 70;
+    const auto local = controller->localInstances().at(0).toMap();
+    if (local.value(QStringLiteral("name")).toString() != QStringLiteral("实例 #1")) return 22;
+    if (local.value(QStringLiteral("section")).toString() != QStringLiteral("local")) return 23;
+    if (!controller->devices().isEmpty()) return 24;
+    controller->selectDevice(local.value(QStringLiteral("key")).toString());
+    if (controller->selectedName() != QStringLiteral("实例 #1")) return 25;
+    if (controller->selectedStatus() != QStringLiteral("运行中")) return 26;
     if (!controller->beginPickFile()) return 62;
     if (!controller->setPendingFile(QUrl::fromLocalFile(sourcePath)).isEmpty()) return 63;
     if (controller->pendingTargetKey() != local.value(QStringLiteral("key")).toString()) return 64;
     if (!controller->sendPendingFile().isEmpty()) return 69;
+    // 界面处理准入结果前重新选择，上一笔发送不能带走下一笔的选择
+    if (!controller->beginPickFile()
+        || !controller->setPendingFile(QUrl::fromLocalFile(homePath + "/next.txt")).isEmpty()) return 86;
     if (!waitUntil([controller] { return !controller->transferBusy(); }, 15000)) return 65;
     if (controller->transferState() != QStringLiteral("已完成")) {
         std::cerr << "发送错误：" << controller->sendError().toStdString() << '\n';
@@ -274,6 +290,9 @@ int runDefaultMode(QGuiApplication &application)
         return 66;
     }
     if (!QFile::exists(receiveDir + QStringLiteral("/sample.txt"))) return 67;
+    if (!controller->pendingFileReady() || controller->pendingFileName() != QStringLiteral("next.txt")
+        || controller->pendingTargetKey() != local.value(QStringLiteral("key")).toString()) return 87;
+    controller->cancelPendingFile();
     foreign.kill();
     if (!foreign.waitForFinished(5000)) return 27;
     // 进程退出后条目在下一轮清理中消失，选中也随之清空
@@ -299,14 +318,37 @@ int runDefaultMode(QGuiApplication &application)
     record.state = "saved";
     ControllerTransferProbe::writeHistory(controller, record);
     if (!queryRecord(controller, QStringLiteral("cache-session"))) return 31;
-    if (!controller->clearCache(false).isEmpty()) return 32;
+    ControllerTransferProbe::delayStorage(controller);
+    QElapsedTimer cleanupTimer;
+    cleanupTimer.start();
+    if (!controller->clearCache(false).isEmpty() || cleanupTimer.elapsed() > 100) return 32;
+    if (!controller->cleanupPending() || controller->clearCache(false).isEmpty()) return 71;
+    bool ticked = false;
+    QTimer::singleShot(20, &application, [&ticked] { ticked = true; });
+    if (!waitUntil([&] { return ticked; }, 200) || !controller->cleanupPending()) return 72;
+    if (!waitUntil([controller] { return !controller->cleanupPending(); })) return 73;
     if (!QFile::exists(receiveRoot + QStringLiteral("/keep-1.txt"))
         || !QFile::exists(receiveRoot + QStringLiteral("/keep-2.txt"))) return 33;
     if (queryRecord(controller, QStringLiteral("cache-session"))) return 34;
     if (!controller->developerEnabled()) return 35;
     if (QFile::exists(QString::fromStdString(InstanceConfig{0}.configPath().string()))) return 36;
-    // 连续点两次不报错
+    // 上一轮完成后可以再清理一次
     if (!controller->clearCache(false).isEmpty()) return 37;
+    if (!waitUntil([controller] { return !controller->cleanupPending(); })) return 74;
+    if (controller->settingsModified()) return 75;
+    // 编号锁存在但注册表尚未出现时，同样不能删文件
+    const auto lockRoot = QString::fromStdString(InstanceConfig::lockDirectory().string());
+    if (!QDir{}.mkpath(lockRoot)) return 76;
+    QLockFile held{lockRoot + "/8.lock"};
+    InstanceConfig eighth{8};
+    if (!held.tryLock(0) || !eighth.saveDeveloperEnabled(true)) return 77;
+    if (!controller->removeInstance(8, {}).isEmpty()) return 78;
+    if (!waitUntil([controller] { return !controller->cleanupPending(); })) return 79;
+    if (!std::filesystem::exists(eighth.configPath())) return 80;
+    held.unlock();
+    if (!controller->removeInstance(8, {}).isEmpty()) return 81;
+    if (!waitUntil([controller] { return !controller->cleanupPending(); })) return 82;
+    if (std::filesystem::exists(eighth.configPath())) return 83;
     // 有在途任务时拒绝，且接收目录文件数不变
     ControllerTransferProbe::setBusy(controller, true);
     if (controller->clearCache(false).isEmpty()) return 38;
@@ -315,6 +357,8 @@ int runDefaultMode(QGuiApplication &application)
 
     // 关闭开发者模式：先落盘 developer=0，再终止子实例，最后请求重启
     QProcess child;
+    // 本测试创建的子进程故意忽略第一次终止请求，检查三秒等待期间界面仍能响应
+    child.setChildProcessModifier([] { std::signal(SIGTERM, SIG_IGN); });
     child.start(QStringLiteral("sleep"), {QStringLiteral("30")});
     if (!child.waitForStarted(5000)) return 50;
     RegistryEntry childEntry;
@@ -328,9 +372,13 @@ int runDefaultMode(QGuiApplication &application)
     if (childEntry.procStart == 0 || !registry.writeEntry(childEntry)) return 51;
     ControllerTransferProbe::poll(controller);
     if (controller->localInstances().size() != 1) return 52;
-    if (!controller->saveSettings(false, receiveRoot).isEmpty()) return 53;
-    // 子实例收到 SIGTERM 后退出
-    if (!child.waitForFinished(6000)) {
+    QElapsedTimer shutdownTimer;
+    shutdownTimer.start();
+    if (!controller->saveSettings(false, receiveRoot).isEmpty() || shutdownTimer.elapsed() > 500) return 53;
+    bool responsive = false;
+    QTimer::singleShot(20, &application, [&responsive] { responsive = true; });
+    if (!waitUntil([&] { return responsive; }, 500) || child.state() == QProcess::NotRunning) return 85;
+    if (!waitUntil([&] { return child.state() == QProcess::NotRunning; }, 6000)) {
         child.kill();
         child.waitForFinished(2000);
         return 54;
@@ -341,6 +389,7 @@ int runDefaultMode(QGuiApplication &application)
     const auto firstLine = config.readLine();
     config.close();
     if (!firstLine.startsWith("developer=0")) return 56;
+    if (!waitUntil([&registry] { return registry.readAll().empty(); })) return 84;
     // 注册表条目被清掉，数据本身保留
     for (const auto &item : registry.readAll()) {
         if (item.instance == 2) return 57;
@@ -437,6 +486,18 @@ int runOccupiedMode(QGuiApplication &application)
     }
     const bool failed = controller->networkStatus().contains(QStringLiteral("失败"));
     const bool allowed = ControllerTransferProbe::allowed(controller);
+    // 本机监听失败，后端拒绝准入后仍应保留原文件与目标
+    const auto retry = QDir::homePath() + "/retry.txt";
+    QFile source{retry};
+    if (!source.open(QIODevice::WriteOnly)) return 6;
+    source.close();
+    if (!controller->addDevice("127.0.0.1", 35100).isEmpty() || !controller->beginPickFile()
+        || !controller->setPendingFile(QUrl::fromLocalFile(retry)).isEmpty()
+        || !controller->sendPendingFile().isEmpty()) return 7;
+    if (!waitUntil([controller] { return !controller->transferBusy(); })
+        || controller->sendError().isEmpty() || !controller->pendingFileReady()
+        || controller->pendingFileName() != QStringLiteral("retry.txt")
+        || controller->pendingTargetKey() != controller->selectedKey()) return 8;
     AppController::shutdown();
     ::close(holder);
     if (!failed) return 4;
@@ -446,7 +507,7 @@ int runOccupiedMode(QGuiApplication &application)
 
 }
 
-// 编排四种模式，各自在独立进程里跑，避免单例与端口互相干扰
+// 五种模式各跑一个独立进程，避免单例与端口互相干扰
 int main(int argc, char *argv[])
 {
     if (argc > 1) {

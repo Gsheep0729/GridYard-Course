@@ -18,11 +18,14 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <vector>
@@ -161,7 +164,7 @@ int main()
             if (count != 0 || !rejected) outcome = 24;
             ::close(peer);
         }
-        // 同步调用等待前面的入站事件处理完毕
+        // 关闭后的决定无效，之前的入站请求已经从回环收到拒绝响应
         if (idle.decide(true) || closedOffers != 0 || !std::filesystem::is_empty(target)) outcome = 25;
     }
     {

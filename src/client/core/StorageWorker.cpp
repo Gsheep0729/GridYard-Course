@@ -10,6 +10,9 @@
 
 #include "StorageWorker.h"
 
+#include "storage/StorageBroker.h"
+
+#include <QLockFile>
 #include <QMetaObject>
 #include <QThread>
 
@@ -17,6 +20,7 @@
 #include <optional>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 // 保存数据库与日志路径，连接留到 initialize 在所属线程打开
 StorageWorker::StorageWorker(std::filesystem::path path, std::filesystem::path logPath)
@@ -128,6 +132,42 @@ void StorageWorker::appendLog(std::string message)
     out << message << '\n';
 }
 
+// 编号锁与启动程序共用。拿不到锁或无法确认进程已退出时，保留对应数据
+QString StorageWorker::cleanup(const StorageBroker &storage, int instance, bool includeStopped, const QString &directory)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    std::vector<std::unique_ptr<QLockFile>> locks;
+    const auto lockStopped = [&](int number) {
+        const auto path = InstanceConfig::lockDirectory() / (std::to_string(number) + ".lock");
+        auto lock = std::make_unique<QLockFile>(QString::fromStdString(path.string()));
+        lock->setStaleLockTime(0);
+        if (!lock->tryLock(0) || !storage.confirmedStopped(number)) return false;
+        locks.push_back(std::move(lock));
+        return true;
+    };
+    QString message;
+    if (instance < 0) {
+        std::vector<int> stopped;
+        bool skipped = false;
+        if (includeStopped) {
+            for (const auto &item : storage.listInstances()) {
+                if (item.instance == 0 || !storage.confirmedStopped(item.instance)) continue;
+                if (lockStopped(item.instance)) stopped.push_back(item.instance);
+                else skipped = true;
+            }
+        }
+        if (!storage.clearCache(stopped) || skipped) message = tr("部分缓存未清理，请检查实例状态和文件权限。");
+    } else if (!lockStopped(instance)) {
+        message = tr("无法确认实例 #%1 已停止，未删除数据。").arg(instance);
+    } else {
+        const auto result = storage.removeInstanceData(instance, directory.toStdString());
+        if (result == InstanceStore::Cleanup::Failed) message = tr("未能完成删除，请重新核对目录和文件权限。");
+        else if (result == InstanceStore::Cleanup::Empty) message = tr("没有可安全删除的数据。");
+        else if (directory.isEmpty()) message = tr("已清理该实例的缓存，接收目录未删除。");
+    }
+    return message;
+}
+
 // 关闭连接后请求线程退出，已排队的写入先于关闭执行
 void StorageWorker::closeAndQuit()
 {
@@ -150,12 +190,9 @@ void StorageWorker::reopen()
     open();
 }
 
-// 同步关闭连接，调用方用限时兜底包住等待
+// 与清理文件和重开连接处于同一个排队任务，不阻塞界面
 void StorageWorker::close()
 {
-    if (QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(this, [this] { close(); }, Qt::BlockingQueuedConnection);
-        return;
-    }
+    Q_ASSERT(QThread::currentThread() == thread());
     _history.reset();
 }

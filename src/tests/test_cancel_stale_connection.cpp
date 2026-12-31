@@ -13,11 +13,13 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 

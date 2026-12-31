@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -37,8 +38,12 @@ public:
 
     // 枚举存在数据的编号；0 号路径取传入配置，其余编号按环境重新推导
     std::vector<InstanceSummary> list(const InstanceConfig &rootConfig) const;
-    // 删除数据库、日志与配置目录，接收目录内容一律不动
-    bool clearCache(int instance) const;
-    // 删除全部实例数据，含接收目录；调用方须先确认实例已停止
-    bool removeAll(int instance) const;
+    // 区分无数据、实际删除和清理失败，避免部分失败也报成功
+    enum class Cleanup { Empty, Removed, Failed };
+    // 仅清理指定的历史、设置和日志文件
+    Cleanup clearCache(int instance) const;
+    // 只有确认独占的默认接收目录才出现在删除确认中
+    std::filesystem::path removableDirectory(int instance) const;
+    // 调用方持有已停止实例的编号锁，并传回弹窗确认过的路径
+    Cleanup removeAll(int instance, const std::filesystem::path &confirmedDirectory) const;
 };

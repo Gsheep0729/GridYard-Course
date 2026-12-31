@@ -17,13 +17,16 @@
 #include <arpa/inet.h>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <utility>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -44,7 +47,6 @@ int main()
     bool offered = false;
     int terminalCount = 0;
     TransferService::Result result = TransferService::Result::Failed;
-    auto history = std::make_unique<TransferHistory>(base / "history.sqlite", nullptr);
     {
         TransferService receiver{0, directory, [&](const auto &) {
             std::lock_guard lock{mutex};
@@ -57,7 +59,8 @@ int main()
             changed.notify_all();
         }, {}, 500ms};
         receiver.setTerminalCallback([&](const auto &terminal) {
-            history->write(HistoryRecord{"timeout", "source", terminal.size, "receive", "peer", 0,
+            TransferHistory history{base / "history.sqlite", nullptr};
+            history.write(HistoryRecord{"timeout", "source", terminal.size, "receive", "peer", 0,
                                          terminal.result == TransferService::Result::TimedOut ? "timed_out" : "failed",
                                          terminal.result == TransferService::Result::TimedOut ? "超时" : "其他"});
         });
@@ -97,7 +100,6 @@ int main()
         }
         ::close(fd);
     }
-    history.reset();
     {
         TransferHistory reopened{base / "history.sqlite", nullptr};
         std::promise<std::optional<HistoryRecord>> found;

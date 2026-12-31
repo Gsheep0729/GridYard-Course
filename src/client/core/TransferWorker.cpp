@@ -5,8 +5,8 @@
 * @author  GridYard Team
 * @brief   会话与网络事件 Worker 的实现
 *
-* 服务对象只在所属线程构造和触碰；两个 QTimer 也在 initialize 内创建，
-* 泵按本轮处理量自适应调整间隔，时限定时器独立兜住无进展检查。
+* 会话状态与网络由所属线程维护，界面只跨线程操作准入锁。两个定时器在 initialize 内创建，
+* 网络泵按本轮处理量调整间隔，另一定时器独立检查无进展时限。
 */
 
 #include "TransferWorker.h"
@@ -112,7 +112,9 @@ TransferWorkerStartup TransferWorker::initialize(std::uint16_t port, std::filesy
     _pumpTimer = new QTimer{this};
     connect(_pumpTimer, &QTimer::timeout, this, &TransferWorker::pump);
     _deadlineTimer = new QTimer{this};
-    connect(_deadlineTimer, &QTimer::timeout, this, &TransferWorker::checkDeadline);
+    connect(_deadlineTimer, &QTimer::timeout, this, [this] {
+        checkDeadline(std::chrono::steady_clock::now());
+    });
     _pumpTimer->start(0);
     _deadlineTimer->start(100);
     startup.error = QString::fromStdString(_service->error());
@@ -125,7 +127,6 @@ void TransferWorker::stopNetwork()
 {
     Q_ASSERT(QThread::currentThread() == thread());
     if (!_service) return;
-    _service->beginClose();
     _service->shutdownSession();
     _service->closeAll();
     _service->requestStop();
@@ -133,17 +134,37 @@ void TransferWorker::stopNetwork()
     if (_deadlineTimer) _deadlineTimer->stop();
 }
 
-// 所属线程：关闭新任务准入
-void TransferWorker::beginClose()
+// 只触及准入锁，不等待会话线程处理完正在执行的文件块
+bool TransferWorker::requestCloseAdmission(bool onlyIfIdle)
 {
-    Q_ASSERT(QThread::currentThread() == thread());
-    if (_service) _service->beginClose();
+    if (auto *service = _serviceHandle.load()) {
+        if (onlyIfIdle) return service->beginCloseIfIdle();
+        service->beginClose();
+    }
+    return true;
 }
 
-// 任意线程：直接置服务准入闸门，不等待会话线程当前的投递
-void TransferWorker::requestCloseAdmission()
+// 获取临时准入闸门，不在界面线程等待网络回调
+bool TransferWorker::pauseAdmission()
 {
-    if (auto *service = _serviceHandle.load()) service->beginClose();
+    auto *service = _serviceHandle.load();
+    return service && service->pauseAdmission();
+}
+
+// 归属线程已更新清理后的接收目录，允许新任务进入
+void TransferWorker::resumeAdmission()
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (_service) _service->resumeAdmission();
+}
+
+// 此时文件线程已交回全部任务，服务析构可以安全排空末批历史通知
+void TransferWorker::finishShutdown()
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    _serviceHandle.store(nullptr);
+    _service.reset();
+    QThread::currentThread()->quit();
 }
 
 // 所属线程：开始一次发送并把准入结果送回界面
@@ -151,23 +172,23 @@ void TransferWorker::send(std::string address, std::uint16_t port, std::filesyst
                           std::u16string session, std::u16string senderId, std::u16string senderName)
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    const auto key = QString::fromStdU16String(session);
     bool accepted = false;
     if (_service) {
         accepted = _service->send(address, port, file, std::move(session),
                                   std::move(senderId), std::move(senderName));
     }
-    emit currentOfferGenerationChanged(0);
-    emit sendAdmissionResult(accepted, accepted ? QString{}
+    emit sendAdmissionResult(key, accepted, accepted ? QString{}
                                                 : tr("无法开始发送，请检查当前任务和网络状态。"));
 }
 
 // 所属线程：接受或拒绝当前接收请求
-void TransferWorker::decide(bool accept)
+void TransferWorker::decide(bool accept, quint64 generation)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    const bool applied = _service && _service->decide(accept);
-    emit currentOfferGenerationChanged(0);
-    emit offerDecisionApplied(applied);
+    const bool applied = _service && generation != 0 && _service->decide(accept, generation);
+    if (applied) emit currentOfferGenerationChanged(0);
+    emit offerDecisionApplied(generation, applied);
 }
 
 // 所属线程：取消指定会话
@@ -175,7 +196,6 @@ void TransferWorker::cancel(std::u16string session)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     if (_service) _service->cancel(std::move(session));
-    emit currentOfferGenerationChanged(0);
 }
 
 // 所属线程：探测数字地址可达性
@@ -225,8 +245,8 @@ void TransferWorker::pump()
 }
 
 // 定时检查无进展时限，网络由泵单独驱动
-void TransferWorker::checkDeadline()
+void TransferWorker::checkDeadline(std::chrono::steady_clock::time_point now)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (_service) _service->checkDeadline(std::chrono::steady_clock::now());
+    if (_service) _service->checkDeadline(now);
 }

@@ -15,9 +15,12 @@
 
 #include <arpa/inet.h>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <string>
 #include <sys/socket.h>
@@ -53,14 +56,21 @@ int main()
     std::ofstream{base / "source"} << "abc";
     int offered = 0;
     int terminals = 0;
+    std::uint64_t generation = 0;
     TransferService::Result terminal = TransferService::Result::Failed;
     {
-        TransferService service{0, directory, [&](const auto &) { ++offered; },
+        TransferService service{0, directory, [&](const auto &offer) {
+                                    ++offered;
+                                    generation = offer.generation;
+                                },
                                 [&](auto state, const auto &) {
                                     terminal = state;
                                     ++terminals;
                                 }, {}, 200ms};
         CHECK(service.error().empty());
+        CHECK(service.pauseAdmission());
+        CHECK(!service.send("127.0.0.1", service.port(), base / "source", u"paused", u"device", u"sender"));
+        service.resumeAdmission();
         CHECK(service.port() != 0);
         // 无连接时轮询不产生处理量，也不改变会话状态
         for (int index = 0; index < 5; ++index) {
@@ -83,11 +93,21 @@ int main()
         std::size_t worked = 0;
         CHECK(pumpUntil(service, [&] { return offered != 0; }, 5s, &worked));
         CHECK(worked != 0);
-        CHECK(service.decide(true));
+        CHECK(!service.pauseAdmission());
+        CHECK(generation != 0 && !service.decide(false, generation + 1));
+        CHECK(service.decide(true, generation));
         // 接受决定经投递任务落地，轮询一次让时限窗口建立
         for (int index = 0; index < 5 && terminals == 0; ++index) service.poll();
         // 边界前不终结；到点后只终结一次
         service.checkDeadline(std::chrono::steady_clock::now());
+        CHECK(terminals == 0);
+        // 临界前到达的半个帧头已构成进展，本轮不能按旧时限判超时
+        const auto previous = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(40ms);
+        const unsigned char firstByte = 0;
+        CHECK(::send(fd, &firstByte, 1, MSG_NOSIGNAL) == 1);
+        CHECK(service.poll() != 0);
+        service.checkDeadline(previous + 202ms);
         CHECK(terminals == 0);
         std::this_thread::sleep_for(250ms);
         service.checkDeadline(std::chrono::steady_clock::now());
@@ -96,6 +116,18 @@ int main()
         service.checkDeadline(std::chrono::steady_clock::now());
         CHECK(terminals == 1);
         ::close(fd);
+        // 关闭前已排队或关闭后才进来的调用都不能卡在 future 上
+        std::promise<void> entering;
+        auto started = entering.get_future();
+        auto waiting = std::async(std::launch::async, [&] {
+            entering.set_value();
+            return service.decide(false);
+        });
+        started.wait();
+        service.shutdownSession();
+        CHECK(waiting.wait_for(1s) == std::future_status::ready && !waiting.get());
+        auto stopped = std::async(std::launch::async, [&] { return service.decide(false); });
+        CHECK(stopped.wait_for(1s) == std::future_status::ready && !stopped.get());
     }
     std::filesystem::remove_all(base);
     return 0;

@@ -12,6 +12,7 @@
 #include "codec/data_chunk_codec_core.h"
 #include "codec/transfer_req_encoder.h"
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>

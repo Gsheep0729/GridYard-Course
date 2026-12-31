@@ -15,6 +15,7 @@
 #include <QString>
 
 class QThread;
+class StorageBroker;
 
 #include <filesystem>
 #include <memory>
@@ -44,11 +45,13 @@ public:
     void queryText(const std::string &session);
     // 排队追加一行连接日志，空路径时丢弃
     void appendLog(std::string message);
+    // 持有停止实例的编号锁，清库与重新打开连接在同一任务内完成
+    QString cleanup(const StorageBroker &storage, int instance, bool includeStopped, const QString &directory);
     // 关闭连接并请求所属线程退出，排队调用保证历史写入先完成
     void closeAndQuit();
     // 关闭后按原路径重开，清空缓存的删除窗口内不持有连接
     void reopen();
-    // 同步关闭连接，供清空缓存前限时等待使用
+    // 存储线程清缓存时在队列内部关库
     void close();
 
 signals:

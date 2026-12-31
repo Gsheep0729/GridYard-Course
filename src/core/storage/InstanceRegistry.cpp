@@ -19,6 +19,7 @@
 #include <iterator>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include <unistd.h>
 
@@ -218,6 +219,21 @@ bool InstanceRegistry::removeEntry(int instance)
     if (!_available || instance < 0 || instance > 9) return false;
     std::error_code error;
     return std::filesystem::remove(_instances / (std::to_string(instance) + ".json"), error);
+}
+
+// 仅无条目或可核实进程已退出时允许继续检查编号锁
+bool InstanceRegistry::confirmedStopped(int instance) const
+{
+    if (!_available || instance < 0 || instance > 9) return false;
+    const auto path = _instances / (std::to_string(instance) + ".json");
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(path, error);
+    if (error == std::errc::no_such_file_or_directory) return true;
+    if (error || !std::filesystem::is_regular_file(status)) return false;
+    std::string text;
+    RegistryEntry entry;
+    return readTextFile(path, text) && parseEntry(text, entry) && entry.instance == instance
+        && entry.pid != currentPid() && !isAlive(entry);
 }
 
 // 自身条目不算“其他实例”，避免把自己列进本机测试段

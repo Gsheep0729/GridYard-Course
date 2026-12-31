@@ -57,6 +57,8 @@ public:
     std::vector<RegistryEntry> readAll() const;
     // 删除指定编号的条目
     bool removeEntry(int instance);
+    // 清理前单独检查该编号，损坏或不可读的条目不能当成已退出
+    bool confirmedStopped(int instance) const;
     // 判断条目对应进程是否仍在运行，自身进程一律排除
     bool isAlive(const RegistryEntry &entry) const;
     // 判断给定进程身份是否仍有效，供请求消费与终止前复核

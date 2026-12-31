@@ -5,15 +5,17 @@
 * @author  GridYard Team
 * @brief   按编号枚举与清理实例数据实现
 *
-* 删除动作分成两级：清缓存保留接收目录里的文件，删实例连接收目录一起移除。
-* 两级都只用标准库，不认进程号，运行中判定由控制器用注册表完成。
+* 缓存仅按文件名删除。已确认独占的默认接收目录可随实例移除。
+* 两级都只用标准库，不认进程号，代管者核对注册表后再清理。
 */
 
 #include "InstanceStore.h"
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 
 #include "InstanceConfig.h"
 #include "ReceiveDirectory.h"
@@ -47,7 +49,8 @@ void inspectReceiveDirectory(const std::filesystem::path &directory, std::size_t
     std::error_code error;
     std::filesystem::directory_iterator iterator{directory, error};
     if (error) return;
-    for (const auto &item : iterator) {
+    for (const std::filesystem::directory_iterator end; iterator != end && !error; iterator.increment(error)) {
+        const auto &item = *iterator;
         std::error_code entryError;
         if (!item.is_regular_file(entryError) || entryError) continue;
         const auto name = item.path().filename().string();
@@ -59,6 +62,30 @@ void inspectReceiveDirectory(const std::filesystem::path &directory, std::size_t
         const auto seconds = toUnixSeconds(time);
         if (seconds > lastUsedAt) lastUsedAt = seconds;
     }
+}
+
+// 只允许直接路径，避免经符号链接删除别处的文件
+bool directPath(const std::filesystem::path &path)
+{
+    std::error_code error;
+    const auto resolved = std::filesystem::weakly_canonical(path, error);
+    return !error && path.is_absolute() && resolved.native() == path.native();
+}
+
+// 默认目录只容纳扁平的普通文件，有子目录、链接或读取错误时整目录保留
+bool inspectForRemoval(const std::filesystem::path &directory, std::vector<std::filesystem::path> &files)
+{
+    std::error_code error;
+    std::filesystem::directory_iterator iterator{directory, error};
+    const std::filesystem::directory_iterator end;
+    while (!error && iterator != end) {
+        const auto status = iterator->symlink_status(error);
+        if (error || !std::filesystem::is_regular_file(status)) return false;
+        if (iterator->hard_link_count(error) != 1 || error) return false;
+        files.push_back(iterator->path());
+        iterator.increment(error);
+    }
+    return !error;
 }
 
 }
@@ -89,34 +116,68 @@ std::vector<InstanceSummary> InstanceStore::list(const InstanceConfig &rootConfi
     return summaries;
 }
 
-// 数据库连同日志与配置一起删除，接收目录里的文件保持原样
-bool InstanceStore::clearCache(int instance) const
+// 先验证整组文件的类型和父路径，出错时不继续移除设置
+InstanceStore::Cleanup InstanceStore::clearCache(int instance) const
 {
-    if (!validInstance(instance)) return false;
+    if (!validInstance(instance)) return Cleanup::Failed;
     const InstanceConfig config{instance};
+    if (!config.settingsReadable()) return Cleanup::Failed;
+    const auto &database = config.databasePath();
+    const std::array<std::filesystem::path, 6> files{
+        database, database.string() + "-wal", database.string() + "-shm", database.string() + "-journal",
+        config.logPath(), config.configPath()};
     std::error_code error;
-    bool removed = false;
-    const auto database = config.databasePath();
-    removed = std::filesystem::remove(database, error) || removed;
-    error.clear();
-    removed = std::filesystem::remove(database.string() + "-wal", error) || removed;
-    error.clear();
-    removed = std::filesystem::remove(database.string() + "-shm", error) || removed;
-    error.clear();
-    removed = std::filesystem::remove(config.logPath(), error) || removed;
-    error.clear();
-    // 配置目录整棵删除，编号名唯一的目录不会波及其他实例
-    removed = std::filesystem::remove_all(config.configPath().parent_path(), error) > 0 || removed;
-    return removed;
+    std::vector<std::filesystem::path> present;
+    for (const auto &path : files) {
+        const auto status = std::filesystem::symlink_status(path, error);
+        if (error == std::errc::no_such_file_or_directory) continue;
+        if (error || !std::filesystem::is_regular_file(status) || !directPath(path)) return Cleanup::Failed;
+        present.push_back(path);
+    }
+    if (present.empty()) return Cleanup::Empty;
+    if (!config.protectSharedDirectories()) return Cleanup::Failed;
+    for (const auto &file : present) {
+        if (!std::filesystem::remove(file, error) || error) return Cleanup::Failed;
+    }
+    return Cleanup::Removed;
 }
 
-// 在清缓存之外再移除接收目录整棵树
-bool InstanceStore::removeAll(int instance) const
+// 逐个核实其他编号的配置，任何路径不确定都不能据此删除接收文件
+std::filesystem::path InstanceStore::removableDirectory(int instance) const
 {
-    if (!validInstance(instance)) return false;
+    if (!validInstance(instance)) return {};
     const InstanceConfig config{instance};
-    bool removed = clearCache(instance);
+    const auto &directory = config.defaultReceivePath();
+    if (!config.settingsReadable() || config.receivePath().native() != directory.native() || !directPath(directory)) {
+        return {};
+    }
     std::error_code error;
-    removed = std::filesystem::remove_all(config.receivePath(), error) > 0 || removed;
-    return removed;
+    const auto marker = std::filesystem::symlink_status(config.protectionPath(), error);
+    if (error != std::errc::no_such_file_or_directory || std::filesystem::exists(marker)) return {};
+    for (int number = 0; number <= 9; ++number) {
+        if (number == instance) continue;
+        const InstanceConfig other{number};
+        if (!other.settingsReadable()) return {};
+        const auto actual = std::filesystem::weakly_canonical(other.receivePath(), error);
+        if (error || InstanceConfig::overlap(directory, actual)) return {};
+    }
+    std::vector<std::filesystem::path> files;
+    return inspectForRemoval(directory, files) ? directory : std::filesystem::path{};
+}
+
+// 操作前再核对一次路径。确认时未列出接收目录，后来即使可删也不扩大范围
+InstanceStore::Cleanup InstanceStore::removeAll(int instance, const std::filesystem::path &confirmedDirectory) const
+{
+    if (!validInstance(instance)) return Cleanup::Failed;
+    std::vector<std::filesystem::path> files;
+    if (!confirmedDirectory.empty() && (confirmedDirectory.native() != removableDirectory(instance).native()
+        || !inspectForRemoval(confirmedDirectory, files))) return Cleanup::Failed;
+    const auto cache = clearCache(instance);
+    if (cache == Cleanup::Failed || confirmedDirectory.empty()) return cache;
+    std::error_code error;
+    for (const auto &file : files) {
+        if (!std::filesystem::remove(file, error) || error) return Cleanup::Failed;
+    }
+    if (!std::filesystem::remove(confirmedDirectory, error) || error) return Cleanup::Failed;
+    return Cleanup::Removed;
 }

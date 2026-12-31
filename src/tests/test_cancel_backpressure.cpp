@@ -16,8 +16,11 @@
 #include "codec/frame_codec_core.h"
 #include "codec/transfer_control_parser.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -98,13 +101,15 @@ int main()
         const auto data2 = gy::core::FrameCodecCore::build(0x0201, session.nextChunk());
         const auto data3 = gy::core::FrameCodecCore::build(0x0201, session.nextChunk());
         constexpr std::size_t quota = 16 * 1024 * 1024 - 64 * 1024;
-        const auto remaining = quota - 3 * data.size();
         constexpr std::size_t headerSize = gy::core::DataChunkHeaderCodec::kHeaderSize;
-        const auto lastSize = remaining - 8 - headerSize;
+        constexpr auto overhead = gy::core::frame::kHeaderSize + headerSize;
+        if (data.size() != data2.size() || data.size() != data3.size()
+            || data.size() > (quota - overhead) / 3) return 13;
+        const auto lastSize = quota - overhead - 3 * data.size();
         auto header = gy::core::DataChunkHeaderCodec::encode({0, 3 * 4 * 1024 * 1024,
                                                                static_cast<std::uint32_t>(lastSize), 0});
-        std::vector<std::uint8_t> partial{header.begin(), header.end()};
-        partial.resize(headerSize + lastSize, 'a');
+        std::vector<std::uint8_t> partial(headerSize + lastSize, 'a');
+        std::copy(header.begin(), header.end(), partial.begin());
         const auto partialFrame = gy::core::FrameCodecCore::build(0x0201, partial);
         const auto cancel = gy::core::encodeTransferCancel(u"full", u"取消");
         const auto cancelFrame = gy::core::FrameCodecCore::build(0x0401,

@@ -11,6 +11,9 @@
 
 #include "core/AppController.h"
 #include "TransferWorker.h"
+#include "FileWorker.h"
+#include "storage/InstanceConfig.h"
+#include "storage/TransferHistory.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -23,14 +26,69 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
+#include <string>
+#include <thread>
 
 class ControllerTransferProbe {
 public:
+    // 让文件任务在关窗之后才有机会回报结果
+    static void holdFiles(AppController *controller, const std::shared_ptr<QSemaphore> &release)
+    {
+        controller->_fileWorker->execute([release] { release->tryAcquire(1, 4000); });
+    }
     // 暴露会话 Worker 以便人为占住其线程
     static TransferWorker *worker(AppController *controller) { return controller->_transferWorker; }
 };
+
+// 延迟文件队列，要求关窗后仍能写出准确的终态并清掉接收半成品
+static int closeDuringPreparation(AppController *controller, const QString &home, bool outgoing)
+{
+    using namespace std::chrono_literals;
+    const InstanceConfig config{0};
+    const auto path = home + "/pending.bin";
+    QFile file{path};
+    if (!file.open(QIODevice::WriteOnly) || file.write("pending") != 7) return 20;
+    file.close();
+    auto release = std::make_shared<QSemaphore>();
+    ControllerTransferProbe::holdFiles(controller, release);
+    TransferService peer{0, home.toStdString(), {}, {}};
+    if (outgoing) {
+        if (!controller->sendFile("127.0.0.1", peer.port(), QUrl::fromLocalFile(path)).isEmpty()) return 21;
+    } else {
+        if (!peer.send("127.0.0.1", controller->boundPort(), path.toStdString(), u"waiting", u"id", u"peer")) return 22;
+        QElapsedTimer timer;
+        timer.start();
+        while (!controller->offerPending() && timer.elapsed() < 3000) {
+            peer.poll();
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        if (!controller->offerPending()) return 23;
+        controller->decideOffer(true, controller->currentOfferGeneration());
+    }
+    const auto session = controller->transferSession().toStdString();
+    // 确认发送或接收操作已送达会话线程，文件队列仍由信号量拦住
+    QMetaObject::invokeMethod(ControllerTransferProbe::worker(controller), [] {}, Qt::BlockingQueuedConnection);
+    controller->beginClose();
+    std::jthread unblock{[release] {
+        std::this_thread::sleep_for(150ms);
+        release->release();
+    }};
+    AppController::shutdown();
+    std::optional<HistoryRecord> saved;
+    TransferHistory history{config.databasePath(), {}};
+    history.query(session, [&](auto record, const auto &) { saved = record; });
+    if (!saved || saved->state != "failed" || saved->size != 7
+        || saved->direction != (outgoing ? "send" : "receive")) return 24;
+    if (!std::filesystem::is_empty(config.receivePath())) return 25;
+    std::cout << "preparation closed" << std::endl;
+    return 0;
+}
 
 // 占住会话线程后检查界面入口是否仍立即返回
 int main(int argc, char *argv[])
@@ -66,6 +124,9 @@ int main(int argc, char *argv[])
     }
     application.setProperty("instanceNumber", 0);
     auto *controller = AppController::singleton();
+    if (argc > 1 && (QByteArray{argv[1]} == "--send-close" || QByteArray{argv[1]} == "--receive-close")) {
+        return closeDuringPreparation(controller, home.path(), QByteArray{argv[1]} == "--send-close");
+    }
     auto *worker = ControllerTransferProbe::worker(controller);
     if (!worker) return 2;
     // 两个定时器必须属于会话线程而不是界面线程

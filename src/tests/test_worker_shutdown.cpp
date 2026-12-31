@@ -27,8 +27,8 @@ namespace {
 
 // 启动握手结果，端口为零表示尚未发布
 struct Startup {
-    QString error;
-    quint16 port{0};
+    QString error;  // 初始化未完成时不读取
+    quint16 port{0};  // 等待完成通知后才能使用
 };
 
 // 探针 Worker：记录析构线程与定时器归属
@@ -113,6 +113,8 @@ private slots:
     void startupHandshakeTimeoutKeepsPortZero();
     // 子进程复现控制器启动握手超时，断言 stderr、退出码与端口 0
     void startupHandshakeTimeoutSubprocess();
+    // 文件工作延迟时，关窗仍要排空历史并清理临时文件
+    void closeDuringPreparation();
     // 槽被占住时线程等待可按期限返回，而不是无限挂起
     void blockedSlotDoesNotHangWait();
 };
@@ -156,9 +158,10 @@ void WorkerShutdownTest::startupHandshakeTimeoutKeepsPortZero()
     auto ready = std::make_shared<QSemaphore>();
     QMetaObject::invokeMethod(worker, [worker, startup, ready] { worker->initialize(startup, ready.get()); },
                               Qt::QueuedConnection);
-    QVERIFY(!ready->tryAcquire(1, 50));
-    QCOMPARE(startup->port, quint16{0});
-    // 超时方不读取结果，慢初始化完成后才会写入
+    quint16 publishedPort = 0;
+    if (ready->tryAcquire(1, 50)) publishedPort = startup->port;
+    QCOMPARE(publishedPort, quint16{0});
+    // 超时方保留本地默认值，等通知到达后才检查共享结果
     QVERIFY(ready->tryAcquire(1, 3000));
     QCOMPARE(startup->port, quint16{12345});
     thread.quit();
@@ -193,6 +196,22 @@ void WorkerShutdownTest::startupHandshakeTimeoutSubprocess()
     QCOMPARE(process.exitCode(), 0);
     QVERIFY2(output.contains("boundPort=0"), output.constData());
     QVERIFY2(error.contains("网络初始化超时"), error.constData());
+}
+
+// 子进程退出码为零还不足以证明成功，必须确认最后一笔历史实际存在
+void WorkerShutdownTest::closeDuringPreparation()
+{
+    for (const auto &mode : {QStringLiteral("--send-close"), QStringLiteral("--receive-close")}) {
+        QProcess process;
+        process.start(QStringLiteral(GRIDYARD_GUI_TEST_PATH), {mode});
+        QVERIFY(process.waitForStarted(5000));
+        QVERIFY(process.waitForFinished(15000));
+        const auto error = process.readAllStandardError();
+        QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(process.exitCode(), 0);
+        QVERIFY2(!error.contains("超时"), error.constData());
+        QVERIFY(process.readAllStandardOutput().contains("preparation closed"));
+    }
 }
 
 // 槽被占住时线程等待可按期限返回，而不是无限挂起

@@ -13,12 +13,13 @@
 #include <QMetaObject>
 #include <QThread>
 
+#include <stdexcept>
 #include <utility>
 
 // 无状态 Worker，构造在装配线程完成
 FileWorker::FileWorker() = default;
 
-// 析构只释放自身，未执行任务由停机流程丢弃
+// 排在退出通知之前的文件任务均已回投给会话线程
 FileWorker::~FileWorker() = default;
 
 // 装配线程：把 Worker 交给事件循环线程
@@ -31,9 +32,10 @@ void FileWorker::attachToThread(QThread *thread)
 void FileWorker::execute(std::function<void()> work)
 {
     if (QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(this, [this, work = std::move(work)]() mutable {
+        const bool queued = QMetaObject::invokeMethod(this, [this, work = std::move(work)]() mutable {
             execute(std::move(work));
         }, Qt::QueuedConnection);
+        if (!queued) throw std::runtime_error("无法提交文件任务");
         return;
     }
     work();

@@ -10,6 +10,7 @@
 
 #include "storage/IncomingFile.h"
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>

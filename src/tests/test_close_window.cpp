@@ -31,13 +31,17 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
+#include <utility>
 
 class ControllerTransferProbe {
 public:
@@ -46,6 +50,18 @@ public:
     {
         return controller->_engine && !controller->_engine->rootObjects().isEmpty()
             ? controller->_engine->rootObjects().front() : nullptr;
+    }
+    // 把时钟推进到无进展窗口之外，仍由实际会话线程生成终态
+    static void expire(AppController *controller)
+    {
+        QMetaObject::invokeMethod(controller->_transferWorker, [worker = controller->_transferWorker] {
+            worker->checkDeadline(std::chrono::steady_clock::now() + std::chrono::seconds{31});
+        }, Qt::QueuedConnection);
+    }
+    // 模拟早先的发送准入失败回报晚于新来件
+    static void lateAdmission(AppController *controller)
+    {
+        controller->applySendAdmission(QStringLiteral("old"), false, QStringLiteral("失效回报"));
     }
     // 保留控制器进度通知并在接收文件的业务边界加入测试屏障
     static void setProgress(AppController *controller, TransferService::ProgressCallback callback)
@@ -165,6 +181,8 @@ int main(int argc, char *argv[])
     if (!waitUntil([&] { return !settingsDialog->property("visible").toBool(); })) return 52;
     // 未选择时展示品牌空态，会话页与空态互斥
     if (!placeholder->property("visible").toBool() || sessionView->property("visible").toBool()) return 35;
+    if (controller->addDevice(QStringLiteral("192.+1.1.1"), 35100).isEmpty()
+        || controller->addDevice(QStringLiteral("192. 1.1.1"), 35100).isEmpty()) return 53;
     // 手动添加两台端点：同 IP 不同端口视为不同条目，重复端点定位原条目
     if (!controller->addDevice(QStringLiteral("192.168.1.20"), 35100).isEmpty()
         || !controller->addDevice(QStringLiteral("192.168.1.20"), 35110).isEmpty()) return 36;
@@ -198,6 +216,7 @@ int main(int argc, char *argv[])
     if (!placeholder->property("visible").toBool()) return 45;
     int completed = 0;
     int disconnected = 0;
+    quint64 staleGeneration = 0;
     QObject::connect(controller, &AppController::transferChanged, &application, [&] {
         if (!controller->transferBusy() && controller->transferSession() == QStringLiteral("return-session")
             && controller->transferState() == QStringLiteral("已完成")) ++completed;
@@ -252,6 +271,9 @@ int main(int argc, char *argv[])
         ControllerTransferProbe::setProgress(controller, [controller](const auto &session, auto processed, auto total) {
             ControllerTransferProbe::postProgress(controller, session, processed, total);
         });
+        auto *pathLabel = window->findChild<QObject *>(QStringLiteral("transferSavedPathLabel"));
+        if (!pathLabel || !pathLabel->property("visible").toBool()
+            || !pathLabel->property("text").toString().contains(receivePath + "/source.txt")) return 54;
         QFile saved{receivePath + "/source.txt"};
         if (!saved.open(QIODevice::ReadOnly) || saved.readAll() != content) return 21;
     }
@@ -262,10 +284,34 @@ int main(int argc, char *argv[])
         senderHost.add([&] { return sender->poll(); });
         if (!sender->send("127.0.0.1", 35100, fileName.toStdString(), u"disconnect-session", u"device", u"sender")) return 22;
         if (!waitUntil([&] { return controller->offerPending() && acceptDialog->property("visible").toBool(); })) return 23;
+        staleGeneration = controller->currentOfferGeneration();
         senderHost.stop();
         sender.reset();
         if (!waitUntil([&] { return disconnected == 1 && !acceptDialog->property("visible").toBool(); })
             || controller->offerPending() || controller->transferBusy() || !window->isVisible()) return 24;
+    }
+    // 前一笔断开后，旧点击与旧准入失败都不能替后来到达的请求作决定
+    {
+        TransferService sender{0, std::filesystem::path{home.path().toStdString()}, {}, {}};
+        if (!sender.send("127.0.0.1", controller->boundPort(), fileName.toStdString(),
+                         u"timeout-session", u"peer", u"next")) return 55;
+        if (!waitUntil([&] {
+            sender.poll();
+            return controller->offerPending() && acceptDialog->property("visible").toBool();
+        })) return 56;
+        if (staleGeneration == 0 || controller->currentOfferGeneration() == staleGeneration) return 57;
+        controller->decideOffer(false, staleGeneration);
+        ControllerTransferProbe::lateAdmission(controller);
+        if (!controller->offerPending() || !controller->transferBusy()
+            || acceptDialog->property("senderName").toString() != QStringLiteral("next")) return 58;
+        if (!QMetaObject::invokeMethod(accept, "clicked")) return 59;
+        // 不再驱动发送端，接收端准备好临时文件后以可控时钟触发生产超时路径
+        if (!waitUntil([&] {
+            ControllerTransferProbe::expire(controller);
+            return !controller->transferBusy();
+        }) || controller->transferState() != QStringLiteral("传输超时")
+            || controller->offerPending() || !controller->transferPath().isEmpty()) return 60;
+        if (sessionStatus->property("text").toString() != controller->transferState()) return 61;
     }
     int result = 0;
     {
@@ -345,7 +391,8 @@ int main(int argc, char *argv[])
     }
     sqlite3_stmt *statement = nullptr;
     const char *sql = "SELECT session_id, state, direction, COUNT(*) FROM transfer_history "
-                      "WHERE session_id IN ('return-session', 'disconnect-session', 'close-session') GROUP BY session_id, state, direction";
+                      "WHERE session_id IN ('return-session', 'disconnect-session', 'close-session', 'timeout-session') "
+                      "GROUP BY session_id, state, direction";
     if (sqlite3_prepare_v2(connection, sql, -1, &statement, nullptr) != SQLITE_OK) {
         sqlite3_close(connection);
         return 26;
@@ -359,11 +406,12 @@ int main(int argc, char *argv[])
         if (direction != "receive" || sqlite3_column_int(statement, 3) != 1
             || (session == "return-session" && state != "saved")
             || (session == "disconnect-session" && state != "disconnected")
+            || (session == "timeout-session" && state != "timed_out")
             || (session == "close-session" && state != "failed")) result = 27;
         ++rows;
     }
     sqlite3_finalize(statement);
     sqlite3_close(connection);
-    if (step != SQLITE_DONE || rows != 3 || completed != 1 || disconnected != 1) result = 28;
+    if (step != SQLITE_DONE || rows != 4 || completed != 1 || disconnected != 1) result = 28;
     return result;
 }
