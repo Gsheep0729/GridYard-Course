@@ -64,7 +64,7 @@ jobs:
 
               useradd --create-home --uid 1000 builder
               install -d -o builder -g builder /workspace/dist /workspace/ci-pkg /home/builder
-              git archive --format=tar --prefix=GridYard-Course/ HEAD | gzip -n > /workspace/ci-pkg/GridYard-Course.tar.gz
+              git -c safe.directory=/workspace archive --format=tar --prefix=GridYard-Course/ HEAD | gzip -n > /workspace/ci-pkg/GridYard-Course.tar.gz
               archive_sha=$(sha256sum /workspace/ci-pkg/GridYard-Course.tar.gz | cut -d ' ' -f 1)
               cp src/scripts/PKGBUILD /workspace/ci-pkg/PKGBUILD
               sed -i \
