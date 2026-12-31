@@ -1,0 +1,124 @@
+name: Build Arch package and publish release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing vX.Y.Z tag to build'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build Arch package
+    runs-on: ubuntu-24.04
+    env:
+      GRIDYARD_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Build and test package in Arch
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker run --rm \
+            --user 0 \
+            --env GRIDYARD_TAG="$GRIDYARD_TAG" \
+            --env QT_QPA_PLATFORM=offscreen \
+            --env QT_QUICK_BACKEND=software \
+            --env CTEST_PARALLEL_LEVEL=1 \
+            --volume "$GITHUB_WORKSPACE:/workspace" \
+            --workdir /workspace \
+            archlinux:base-devel \
+            bash -Eeuo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                base-devel cmake ninja git python \
+                qt6-base qt6-declarative qt6-svg hicolor-icon-theme
+
+              tag="$GRIDYARD_TAG"
+              [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+                printf "Unsupported release tag: %s\\n" "$tag" >&2
+                exit 1
+              }
+              version="${tag#v}"
+              grep -qx "pkgver=$version" src/scripts/PKGBUILD || {
+                printf "PKGBUILD pkgver does not match %s\\n" "$tag" >&2
+                exit 1
+              }
+
+              python3 -B src/scripts/check_versions.py
+              python3 -B src/scripts/check_code_style.py
+              (cd third_party && sha256sum --check checksums.txt)
+              (cd third_party/asio && sha256sum --check --quiet SHA256SUMS)
+
+              useradd --create-home --uid 1000 builder
+              chown -R builder:builder /workspace
+              install -d -o builder -g builder /workspace/dist
+              runuser -u builder -- env \
+                HOME=/home/builder \
+                GRIDYARD_COMPILER=gcc \
+                bash -c "cd /workspace/src/scripts && exec makepkg --check --noconfirm --nodeps" \
+                2>&1 | tee /workspace/dist/makepkg.log
+
+              grep -Eq "100% tests passed, 0 tests failed out of [0-9]+" /workspace/dist/makepkg.log
+              mapfile -t packages < <(find /workspace -maxdepth 3 -type f -name "gridyard-*.pkg.tar.zst" -print)
+              [[ "${#packages[@]}" -eq 1 ]] || {
+                printf "Expected one package, found %s\\n" "${#packages[@]}" >&2
+                exit 1
+              }
+              cp -p "${packages[0]}" /workspace/dist/
+              sha256sum /workspace/dist/*.pkg.tar.zst > /workspace/dist/package.sha256
+              pacman -Qip "${packages[0]}" > /workspace/dist/package-info.txt
+            '
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gridyard-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}-arch-package
+          path: |
+            dist/*.pkg.tar.zst
+            dist/package.sha256
+            dist/package-info.txt
+            dist/makepkg.log
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: gridyard-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}-arch-package
+          path: dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.pkg.tar.zst dist/package.sha256 dist/package-info.txt --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" dist/*.pkg.tar.zst dist/package.sha256 dist/package-info.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "GridYard $RELEASE_TAG" \
+              --generate-notes
+          fi

@@ -15,8 +15,8 @@ if [[ $_compiler == clang ]]; then
     makedepends+=('clang')
 fi
 _builddir="build-$_compiler"
-# 固定到最终验收标签，确保打包来源可复现。
-source=("git+${url}.git#tag=v1.2.0")
+# 按应用版本标签取源码，确保版本与打包来源一致。
+source=("git+${url}.git#tag=v${pkgver}")
 sha256sums=('SKIP')
 
 build() {

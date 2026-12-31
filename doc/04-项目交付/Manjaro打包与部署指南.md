@@ -4,12 +4,12 @@
 
 ## 一、确认来源与环境
 
-[PKGBUILD](../../src/scripts/PKGBUILD)固定取课程仓远端的最终验收标签 `v1.2.0`。本地未提交的内容不会随 Git 来源进入包内。先在仓库根目录查看当前提交、源码差异、远端分支与标签指向。
+[PKGBUILD](../../src/scripts/PKGBUILD)按 `pkgver` 取课程仓对应的 `vX.Y.Z` 标签。发布流水线在版本标签上执行检查、串行测试和制包，并把 `.pkg.tar.zst` 上传到 GitHub Release。本地未提交的内容不会随 Git 来源进入包内。先在仓库根目录查看当前提交、源码差异、远端分支与标签指向。
 
 ```bash
 git log -1 --oneline
 git status --short -- src third_party LICENSE
-git rev-parse 'v1.2.0^{commit}'
+git rev-parse "v$(sed -n 's/^pkgver=//p' src/scripts/PKGBUILD)^{commit}"
 git ls-remote course refs/heads/main
 ```
 
