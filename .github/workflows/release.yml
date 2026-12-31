@@ -82,7 +82,7 @@ jobs:
             bash -c 'cd /workspace/ci-pkg && exec timeout --signal=TERM 25m makepkg --check --noconfirm --nodeps' \
             2>&1 | tee /out/makepkg.log
 
-          grep -Eq '100% tests passed, 0 tests failed out of [0-9]+' /out/makepkg.log
+          grep -Eq '100% tests passed(, 0 tests failed)? out of [0-9]+' /out/makepkg.log
           mapfile -t packages < <(find /workspace/ci-pkg -maxdepth 2 -type f -name 'gridyard-*.pkg.tar.zst' -print)
           [[ "${#packages[@]}" -eq 1 ]] || {
             printf 'Expected one package, found %s\\n' "${#packages[@]}" >&2
