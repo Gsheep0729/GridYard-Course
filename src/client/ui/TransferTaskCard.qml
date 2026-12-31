@@ -25,6 +25,7 @@ Frame {
     required property string statusText
     required property string peerName
     required property string sessionId
+    required property string savedPath
     required property int progress        // 0-100
     required property double bytesTransferred
     required property double totalBytes
@@ -157,6 +158,7 @@ Frame {
 
             Label {
                 objectName: "transferNameLabel"
+                textFormat: Text.PlainText
                 text: taskCard.taskName
                 font.pixelSize: 14
                 font.bold: true
@@ -294,6 +296,22 @@ Frame {
                 visible: taskCard.canCancel
                 onClicked: taskCard.cancelRequested()
             }
+        }
+
+        // 同名避让后以实际发布路径为准，悬停可读完整地址
+        Label {
+            objectName: "transferSavedPathLabel"
+            Layout.fillWidth: true
+            visible: taskCard.taskType === "receive" && taskCard.phase === "completed" && taskCard.savedPath.length > 0
+            text: qsTr("已保存到 %1").arg(taskCard.savedPath)
+            textFormat: Text.PlainText
+            color: Style.Color.textSecondary
+            elide: Text.ElideMiddle
+            font.pixelSize: Style.Type.caption
+            HoverHandler { id: savedPathHover }
+            ToolTip.visible: savedPathHover.hovered && truncated
+            ToolTip.delay: 400
+            ToolTip.text: taskCard.savedPath
         }
 
         // 会话标识行：历史查询按此标识检索

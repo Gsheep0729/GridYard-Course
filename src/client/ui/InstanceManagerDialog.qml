@@ -33,6 +33,16 @@ Dialog {
     property string hintText: ""
     // 等待确认删除的编号，-1 表示没有
     property int pendingRemoveInstance: -1
+    property string pendingDirectory: ""
+
+    Connections {
+        target: AppController
+        // 只处理由实例管理窗口发起的清理
+        function onCleanupFinished(instance, message) {
+            if (instance >= 0)
+                instanceManagerDialog.hintText = message
+        }
+    }
 
     onAboutToShow: {
         hintText = ""
@@ -133,7 +143,7 @@ Dialog {
                         objectName: "reopenInstanceButton_" + instanceRow.modelData.instance
                         Material.elevation: 0
                         text: qsTr("重开")
-                        enabled: !instanceRow.modelData.running
+                        enabled: instanceRow.modelData.stopped && !AppController.cleanupPending
                         onClicked: {
                             const error = AppController.reopenInstance(instanceRow.modelData.instance)
                             instanceManagerDialog.hintText = error
@@ -144,9 +154,11 @@ Dialog {
                         objectName: "removeInstanceButton_" + instanceRow.modelData.instance
                         Material.elevation: 0
                         text: qsTr("删除")
-                        enabled: !instanceRow.modelData.running
+                        enabled: instanceRow.modelData.stopped && !AppController.cleanupPending
                         onClicked: {
                             instanceManagerDialog.pendingRemoveInstance = instanceRow.modelData.instance
+                            instanceManagerDialog.pendingDirectory =
+                                AppController.removableDirectory(instanceRow.modelData.instance)
                             removeConfirm.open()
                         }
                     }
@@ -175,7 +187,7 @@ Dialog {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("删除会移除该编号的数据库、设置、日志与接收目录。")
+                text: qsTr("删除会清理历史、设置和日志。自选或共享的接收目录始终保留。")
                 color: Style.Color.textWeakStrong
                 font.pixelSize: Style.Type.caption
                 wrapMode: Text.Wrap
@@ -202,9 +214,13 @@ Dialog {
         contentItem: Label {
             objectName: "instanceRemoveConfirmText"
             width: removeConfirm.availableWidth
-            text: qsTr("将删除实例 #%1 的数据库、设置、日志与接收目录，操作不可撤销。")
-                  .arg(instanceManagerDialog.pendingRemoveInstance)
-            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: instanceManagerDialog.pendingDirectory.length > 0
+                  ? qsTr("删除实例 #%1 的历史、设置、日志及以下默认目录内的所有文件？此操作无法撤销。\n%2")
+                      .arg(instanceManagerDialog.pendingRemoveInstance).arg(instanceManagerDialog.pendingDirectory)
+                  : qsTr("删除实例 #%1 的历史、设置和日志？接收目录将保留。此操作无法撤销。")
+                      .arg(instanceManagerDialog.pendingRemoveInstance)
+            wrapMode: Text.WrapAnywhere
             color: Style.Color.textMain
         }
 
@@ -214,7 +230,8 @@ Dialog {
                 text: qsTr("删除")
                 onClicked: {
                     instanceManagerDialog.hintText =
-                        AppController.removeInstance(instanceManagerDialog.pendingRemoveInstance)
+                        AppController.removeInstance(instanceManagerDialog.pendingRemoveInstance,
+                                                     instanceManagerDialog.pendingDirectory)
                     instanceManagerDialog.pendingRemoveInstance = -1
                     removeConfirm.close()
                 }

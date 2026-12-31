@@ -30,6 +30,18 @@ Frame {
     // 待发送文件只在冻结目标所属的会话里展示，切到别处须先回到原会话
     readonly property bool pendingVisible: AppController.pendingFileReady
                                            && AppController.pendingTargetKey === AppController.selectedKey
+    // 接收任务的标题与任务卡使用同一状态，失败时不显示成功色
+    readonly property color sessionColor: {
+        if (deviceSelected) return Style.Color.textWeakStrong
+        switch (AppController.transferPhase) {
+        case "completed": return Style.Color.success
+        case "failed":
+        case "rejected":
+        case "cancelled": return Style.Color.error
+        case "waiting_confirm": return Style.Color.warning
+        default: return Style.Color.primary
+        }
+    }
     // 输入区实际高度，供 Toast 底部让位
     readonly property real composerHeight: composerBar.height
 
@@ -80,9 +92,7 @@ Frame {
                             Layout.preferredWidth: 7
                             Layout.preferredHeight: 7
                             radius: width / 2
-                            color: deviceSessionView.deviceSelected
-                                   ? Style.Color.textWeak
-                                   : (AppController.transferBusy ? Style.Color.success : Style.Color.textWeak)
+                            color: deviceSessionView.deviceSelected ? Style.Color.textWeak : deviceSessionView.sessionColor
                         }
 
                         Label {
@@ -97,8 +107,7 @@ Frame {
                         Label {
                             objectName: "sessionStatusLabel"
                             text: AppController.selectedStatus
-                            color: deviceSessionView.deviceSelected
-                                   ? Style.Color.textWeakStrong : Style.Color.success
+                            color: deviceSessionView.sessionColor
                             font.pixelSize: Style.Type.caption
                             font.bold: true
                         }
@@ -170,6 +179,7 @@ Frame {
                         statusText: AppController.transferState
                         peerName: AppController.transferPeer
                         sessionId: AppController.transferSession
+                        savedPath: AppController.transferPath
                         progress: Math.round(AppController.transferRatio * 100)
                         bytesTransferred: AppController.transferProcessed
                         totalBytes: AppController.transferTotal

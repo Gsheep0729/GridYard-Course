@@ -25,13 +25,15 @@ Dialog {
     // 弹窗宽度三档：确认类归窄档
     width: 420
 
-    // 发送方名称、文件名与大小，由主窗口在打开时注入
+    // 来件信息始终跟随控制器，按下按钮时记住用户看到的那一代请求
     property string senderName: ""
     property string fileName: ""
     property string fileSizeText: ""
 
-    signal acceptRequested()
-    signal rejectRequested()
+    required property double generation
+
+    signal acceptRequested(double generation)
+    signal rejectRequested(double generation)
 
     contentItem: ColumnLayout {
         spacing: Style.Space.lg
@@ -43,6 +45,7 @@ Dialog {
 
         Label {
             objectName: "acceptSenderLabel"
+            textFormat: Text.PlainText
             text: qsTr("来自 ") + acceptDialog.senderName + qsTr(" 的传输请求")
             font.pixelSize: 16
             font.bold: true
@@ -75,6 +78,7 @@ Dialog {
 
                 Label {
                     objectName: "acceptFileNameLabel"
+                    textFormat: Text.PlainText
                     text: acceptDialog.fileName
                     font.pixelSize: 14
                     font.bold: true
@@ -116,7 +120,13 @@ Dialog {
             text: qsTr("拒绝")
             Accessible.name: text
             flat: true
-            onClicked: acceptDialog.rejectRequested()
+            property double pressedGeneration: 0
+            onPressed: pressedGeneration = acceptDialog.generation
+            onCanceled: pressedGeneration = 0
+            onClicked: {
+                acceptDialog.rejectRequested(pressedGeneration || acceptDialog.generation)
+                pressedGeneration = 0
+            }
         }
 
         Button {
@@ -125,7 +135,13 @@ Dialog {
             Accessible.name: text
             highlighted: true
             Material.elevation: 0
-            onClicked: acceptDialog.acceptRequested()
+            property double pressedGeneration: 0
+            onPressed: pressedGeneration = acceptDialog.generation
+            onCanceled: pressedGeneration = 0
+            onClicked: {
+                acceptDialog.acceptRequested(pressedGeneration || acceptDialog.generation)
+                pressedGeneration = 0
+            }
         }
     }
 }

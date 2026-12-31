@@ -185,14 +185,12 @@ ApplicationWindow {
         id: acceptDialog
         objectName: "acceptDialog"
 
-        onAcceptRequested: {
-            AppController.decideOffer(true)
-            acceptDialog.close()
-        }
-        onRejectRequested: {
-            AppController.decideOffer(false)
-            acceptDialog.close()
-        }
+        senderName: AppController.transferPeer
+        fileName: AppController.transferName
+        fileSizeText: AppController.offerSize
+        generation: AppController.currentOfferGeneration
+        onAcceptRequested: function(generation) { AppController.decideOffer(true, generation) }
+        onRejectRequested: function(generation) { AppController.decideOffer(false, generation) }
     }
 
     // 按会话标识查询：选中任务时预填该标识
@@ -204,9 +202,6 @@ ApplicationWindow {
     // 打开接收确认，字段取自控制器发布的来件信息
     function openReceiveConfirm(): void {
         if (!AppController.offerPending) return
-        acceptDialog.senderName = AppController.transferPeer
-        acceptDialog.fileName = AppController.transferName
-        acceptDialog.fileSizeText = AppController.offerSize
         acceptDialog.open()
     }
 

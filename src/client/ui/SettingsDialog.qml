@@ -308,7 +308,7 @@ Dialog {
                             }
 
                             Label {
-                                text: qsTr("开启后可直接拉起一个隔离实例，数据与端口互不影响。\n开关只控制本入口，不改变当前实例。")
+                                text: qsTr("开启后可启动独立实例。关闭并保存时将结束其他测试实例并重启，请先完成传输。")
                                 color: Style.Color.textMuted
                                 font.pixelSize: Style.Type.body
                                 wrapMode: Text.Wrap
@@ -353,7 +353,7 @@ Dialog {
                         }
                     }
 
-                    // 清空缓存只删本实例的库、日志与设置，接收目录里的文件不动
+                    // 可同时清理已停止的子实例，只删历史库、日志与设置，保留接收文件
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Style.Space.sm
@@ -370,7 +370,8 @@ Dialog {
                         Button {
                             objectName: "clearCacheButton"
                             Material.elevation: 0
-                            text: qsTr("清空缓存")
+                            enabled: !AppController.cleanupPending
+                            text: AppController.cleanupPending ? qsTr("清理中…") : qsTr("清空缓存")
                             onClicked: {
                                 settingsDialog.hintText = AppController.clearCache(clearStoppedCheck.checked)
                             }
@@ -498,6 +499,11 @@ Dialog {
 
     Connections {
         target: AppController
+        // 清理任务结束后展示存储线程的实际结果
+        function onCleanupFinished(instance, message) {
+            if (instance < 0)
+                settingsDialog.hintText = message.length > 0 ? message : qsTr("缓存已清理，接收文件已保留。")
+        }
         function onDeveloperLaunchResult(message) { settingsDialog.hintText = message }
     }
 }
