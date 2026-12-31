@@ -18,7 +18,7 @@ git ls-remote course refs/heads/main
 在 Manjaro 安装构建工具与系统库。CMake 至少 4.2.3，Qt 至少 6.11，编译器须支持 C++23。
 
 ```bash
-sudo pacman -Syu --needed base-devel gcc cmake ninja git python qt6-base qt6-declarative hicolor-icon-theme desktop-file-utils
+sudo pacman -Syu --needed base-devel gcc cmake ninja git python qt6-base qt6-declarative qt6-svg hicolor-icon-theme desktop-file-utils
 cmake --version
 ninja --version
 g++ --version

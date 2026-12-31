@@ -2,12 +2,12 @@
 # 课程版 Arch/Manjaro 打包脚本：安装规则统一由 src/client/CMakeLists.txt 维护。
 pkgname=gridyard
 pkgver=1.2.0
-pkgrel=1
+pkgrel=2
 pkgdesc="局域网单文件交接工具（课程版）"
 arch=('x86_64')
 url="https://github.com/Gsheep0729/GridYard-Course"
 license=('custom')
-depends=('qt6-base' 'qt6-declarative' 'hicolor-icon-theme')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'hicolor-icon-theme')
 makedepends=('cmake' 'ninja' 'gcc' 'git')
 # 默认使用 GCC，GRIDYARD_COMPILER=clang makepkg 可改用 Clang。
 _compiler=${GRIDYARD_COMPILER:-gcc}
