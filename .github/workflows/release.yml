@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          docker run --rm \
+          docker run --rm --interactive \
             --user 0 \
             --env GRIDYARD_TAG="$GRIDYARD_TAG" \
             --env QT_QPA_PLATFORM=offscreen \
