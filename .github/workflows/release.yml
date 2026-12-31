@@ -63,16 +63,24 @@ jobs:
               (cd third_party/asio && sha256sum --check --quiet SHA256SUMS)
 
               useradd --create-home --uid 1000 builder
-              install -d -o builder -g builder /workspace/dist /home/builder
-              find /workspace -mindepth 1 -maxdepth 1 ! -name .git -exec chown -R builder:builder {} +
+              install -d -o builder -g builder /workspace/dist /workspace/ci-pkg /home/builder
+              git archive --format=tar --prefix=GridYard-Course/ HEAD | gzip -n > /workspace/ci-pkg/GridYard-Course.tar.gz
+              archive_sha=$(sha256sum /workspace/ci-pkg/GridYard-Course.tar.gz | cut -d ' ' -f 1)
+              cp src/scripts/PKGBUILD /workspace/ci-pkg/PKGBUILD
+              sed -i \
+                -e 's|^source=.*|source=("GridYard-Course.tar.gz")|' \
+                -e "s|^sha256sums=.*|sha256sums=('${archive_sha}')|" \
+                /workspace/ci-pkg/PKGBUILD
+              chown -R builder:builder /workspace/ci-pkg
+              printf '%s\\n' 'Starting makepkg from the checked-out tag'
               runuser -u builder -- env \
                 HOME=/home/builder \
                 GRIDYARD_COMPILER=gcc \
-                bash -c "cd /workspace/src/scripts && exec makepkg --check --noconfirm --nodeps" \
+                bash -c "cd /workspace/ci-pkg && exec timeout --signal=TERM 25m makepkg --check --noconfirm --nodeps" \
                 2>&1 | tee /workspace/dist/makepkg.log
 
               grep -Eq "100% tests passed, 0 tests failed out of [0-9]+" /workspace/dist/makepkg.log
-              mapfile -t packages < <(find /workspace -maxdepth 3 -type f -name "gridyard-*.pkg.tar.zst" -print)
+              mapfile -t packages < <(find /workspace/ci-pkg -maxdepth 2 -type f -name "gridyard-*.pkg.tar.zst" -print)
               [[ "${#packages[@]}" -eq 1 ]] || {
                 printf "Expected one package, found %s\\n" "${#packages[@]}" >&2
                 exit 1
